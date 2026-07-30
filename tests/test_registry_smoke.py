@@ -20,7 +20,7 @@ pytest.importorskip("duckdb")
 
 import dlt  # noqa: E402  (must follow importorskip)
 
-from pipelines.models import PipelineSpec, RegistryError, load_registry  # noqa: E402
+from pipelines.batch.models import PipelineSpec, RegistryError, load_registry  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +122,7 @@ def test_sql_database_smoke_to_duckdb(
     )
 
     # ── Run the pipeline ──────────────────────────────────────────────────────
-    from pipelines.run import run_pipeline  # noqa: PLC0415
+    from pipelines.batch.run import run_pipeline  # noqa: PLC0415
 
     run_pipeline(spec)
 

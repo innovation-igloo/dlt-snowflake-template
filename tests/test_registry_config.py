@@ -1,7 +1,7 @@
 """Unit tests for the config-as-data layer: spec_from_row + registry_sync SQL.
 
 Pure Python — no Snowflake, no dlt, no network. Only pyyaml is required (pulled
-in transitively via pipelines.models).
+in transitively via pipelines.batch.models).
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ if str(_ROOT) not in sys.path:
 # models imports yaml at module load; skip cleanly if pyyaml is absent.
 pytest.importorskip("yaml")
 
-from pipelines.models import RegistryError, spec_from_row  # noqa: E402
+from pipelines.batch.models import RegistryError, spec_from_row  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +99,8 @@ def test_spec_from_row_invalid_source_rejected() -> None:
 
 
 def test_merge_sql_and_row_params_align() -> None:
-    from pipelines.models import PipelineSpec  # noqa: PLC0415
-    from pipelines.registry_sync import MERGE_SQL, _row_params  # noqa: PLC0415
+    from pipelines.batch.models import PipelineSpec  # noqa: PLC0415
+    from pipelines.batch.registry_sync import MERGE_SQL, _row_params  # noqa: PLC0415
 
     spec = PipelineSpec(
         name="pg_public",
@@ -124,7 +124,7 @@ def test_merge_sql_and_row_params_align() -> None:
 
 
 def test_prune_sql_placeholder_count() -> None:
-    from pipelines.registry_sync import _prune_sql  # noqa: PLC0415
+    from pipelines.batch.registry_sync import _prune_sql  # noqa: PLC0415
 
     sql, params = _prune_sql(["a", "b", "c"])
     assert sql.count("%s") == 3
@@ -134,8 +134,8 @@ def test_prune_sql_placeholder_count() -> None:
 
 
 def test_emit_sql_is_self_contained() -> None:
-    from pipelines.models import PipelineSpec  # noqa: PLC0415
-    from pipelines.registry_sync import emit_sql  # noqa: PLC0415
+    from pipelines.batch.models import PipelineSpec  # noqa: PLC0415
+    from pipelines.batch.registry_sync import emit_sql  # noqa: PLC0415
 
     specs = [
         PipelineSpec(

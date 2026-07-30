@@ -94,7 +94,7 @@ jobs:
 
       - name: Sync registry.yml -> OPS.PIPELINE_REGISTRY
         run: |
-          python -m pipelines.registry_sync --emit-sql --prune > registry_sync.sql
+          python -m pipelines.batch.registry_sync --emit-sql --prune > registry_sync.sql
           echo "----- registry_sync.sql -----" && cat registry_sync.sql
           snow sql -f registry_sync.sql -x
 
