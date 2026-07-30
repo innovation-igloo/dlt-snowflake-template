@@ -25,7 +25,7 @@ jobs:
       - run: snow connection test -x
       <span class="cmt"># sync registry.yml -&gt; table via emitted SQL (no connector creds)</span>
       - run: |
-          python -m pipelines.registry_sync --emit-sql --prune &gt; sync.sql
+          python -m pipelines.batch.registry_sync --emit-sql --prune &gt; sync.sql
           snow sql -f sync.sql -x
       - run: snow stage copy deploy/spcs/dlt_job.tmpl.yaml @DLT_DB.DEPLOY.SPECS --overwrite -x
       - run: |

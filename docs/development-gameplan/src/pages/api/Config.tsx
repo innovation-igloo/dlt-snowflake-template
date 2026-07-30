@@ -63,7 +63,7 @@ export default function ApiConfig() {
         <Note variant="tip">
           This template doesn't run a standalone script: instead of keeping <code>rest_api_pipeline.py</code>,
           you express each API as a declarative <code>rest_api</code> entry in{' '}
-          <code>pipelines/registry.yml</code> (the shape below) so the generic runner and one image drive
+          <code>pipelines/batch/registry.yml</code> (the shape below) so the generic runner and one image drive
           it. Use <code>dlt init</code> to explore, then port the config into the registry. dltHub also
           publishes pre-built config for thousands of APIs at{' '}
           <code>dlthub.com/context</code> if you'd rather start from a known source.

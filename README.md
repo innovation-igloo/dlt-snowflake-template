@@ -1,7 +1,7 @@
 # dlt-snowflake-template
 
 Registry-driven [dlt](https://dlthub.com) → Snowflake template. Define every pipeline once in
-`pipelines/registry.yml`; the runner, SPCS task generator, and observability layer all read from
+`pipelines/batch/registry.yml`; the runner, SPCS task generator, and observability layer all read from
 that single source of truth.
 
 **What you get**
@@ -32,7 +32,7 @@ cp .dlt/secrets.toml.example .dlt/secrets.toml
 $EDITOR .dlt/secrets.toml
 ```
 
-Review `pipelines/registry.yml` — it already ships with two pipelines (`pg_public`, `github_issues`).
+Review `pipelines/batch/registry.yml` — it already ships with two pipelines (`pg_public`, `github_issues`).
 Add or edit pipeline entries there; do **not** hard-code credentials in the registry (use the
 `secret:` prefix to reference a `secrets.toml` path instead).
 
@@ -43,19 +43,19 @@ Non-secret defaults (log level, SQL backend) live in `.dlt/config.toml`.
 List all registered pipelines:
 
 ```bash
-python -m pipelines.run --list
+python -m pipelines.batch.run --list
 ```
 
 Dry-run against DuckDB (no Snowflake credentials needed):
 
 ```bash
-DLT_DESTINATION=duckdb python -m pipelines.run pg_public
+DLT_DESTINATION=duckdb python -m pipelines.batch.run pg_public
 ```
 
 Run a single pipeline to Snowflake:
 
 ```bash
-python -m pipelines.run pg_public
+python -m pipelines.batch.run pg_public
 ```
 
 To load to Snowflake from your laptop **without** filling in `.dlt/secrets.toml`, reuse an
@@ -73,13 +73,13 @@ eval "$(make snow-env CONN=my-conn)"
 Run all pipelines:
 
 ```bash
-python -m pipelines.run --all
+python -m pipelines.batch.run --all
 ```
 
 Override log level for a single run:
 
 ```bash
-LOG_LEVEL=DEBUG python -m pipelines.run github_issues
+LOG_LEVEL=DEBUG python -m pipelines.batch.run github_issues
 ```
 
 ---
@@ -135,7 +135,7 @@ docker push \
 ### Phase 7 — Generate and activate tasks
 
 ```bash
-python -m deploy.tasks.generate_tasks > 07_tasks.sql   # renders SQL from pipelines/registry.yml
+python -m deploy.tasks.generate_tasks > 07_tasks.sql   # renders SQL from pipelines/batch/registry.yml
 # Review 07_tasks.sql, then run it in Snowsight.
 ```
 
@@ -175,7 +175,7 @@ make dev-run NAME=github_issues \
 ```
 
 How it chains together: for a real source the dev spec binds the Snowflake SECRET into the
-container env var named by `ENVVAR`; `pipelines/run.py` resolves any `secret:<path>` in the
+container env var named by `ENVVAR`; `pipelines/batch/run.py` resolves any `secret:<path>` in the
 registry through `dlt.secrets`, which reads that env var. `DLT_DATASET` (defaulting to
 `DEV_<snowflake_user>` from your connection) sends the load to your isolated schema. Clean
 up when done: `DROP SCHEMA IF EXISTS DLT_DEV_DB.DEV_<user>;`.
@@ -184,6 +184,35 @@ up when done: `DROP SCHEMA IF EXISTS DLT_DEV_DB.DEV_<user>;`.
 > sources) are a follow-up step and are not yet in `sql/dev/`. `make dev-run` prints the
 > exact secret/env-var wiring it expects.
 
+
+---
+
+## CDC (Snowpipe Streaming)
+
+Alongside the batch pipelines, `pipelines/cdc/` adds a **continuous** change-data-capture
+path: it streams source changes into Snowflake with sub-minute latency via the
+**Snowpipe Streaming SDK**, then a Dynamic Table applies merge + delete. It shares
+this repo's image, Makefile, deploy, and observability, but has its own registry
+(`pipelines/cdc/config/registry.yml`) and runs as a long-running SPCS **service** rather
+than a scheduled Task.
+
+Verified source: **MySQL / Amazon RDS** (binlog). Postgres / SQL Server / generic
+adapters ship as unverified reference templates.
+
+```bash
+make cdc-list                              # list CDC pipelines
+export SOURCE_PASSWORD=...                  # source DB password (${SOURCE_PASSWORD})
+make cdc-reset NAME=orders_cdc              # baseline capture position to source head
+make cdc-run   NAME=orders_cdc DURATION=0   # stream locally (Ctrl-C to stop)
+
+# In Snowflake (continuous SPCS service):
+make cdc-spec-upload
+make cdc-service-up NAME=orders_cdc KEY_SECRET=DLT_DB.OPS.CDC_KEY \
+  SRC_SECRET=DLT_DB.OPS.CDC_SRC_PW EAI=CDC_MYSQL_EAI
+```
+
+See **[`pipelines/cdc/README.md`](pipelines/cdc/README.md)** for the change-record
+contract, the `sql/cdc/` object setup, key-pair auth, and tuning.
 
 ---
 
@@ -209,7 +238,7 @@ Because the sync and task generation emit plain SQL, the whole deploy runs on th
 Preview the sync SQL locally without a connection:
 
 ```bash
-python -m pipelines.registry_sync --emit-sql --prune
+python -m pipelines.batch.registry_sync --emit-sql --prune
 ```
 
 ---
@@ -219,21 +248,40 @@ python -m pipelines.registry_sync --emit-sql --prune
 ```
 .
 ├── pipelines/
-│   ├── registry.yml      # single source of truth for all pipelines
-│   ├── run.py            # generic runner: python -m pipelines.run <name>
-│   ├── models.py         # registry loader + validation
-│   └── observability.py  # structured logs + OPS._DLT_RUNS collector
-├── sources/              # optional custom source modules
-├── sql/                  # 01-05 Snowflake bootstrap DDL
+│   ├── common/           # shared by batch + cdc
+│   │   ├── observability.py   # structured logs + OPS._DLT_RUNS collector
+│   │   └── snowflake_session.py  # connect() + in_spcs() (OAuth in SPCS, env vars external)
+│   ├── batch/            # batch dlt ingestion (scheduled / run-to-completion)
+│   │   ├── registry.yml       # single source of truth for batch pipelines
+│   │   ├── run.py             # runner: python -m pipelines.batch.run <name>
+│   │   ├── models.py          # registry loader + validation
+│   │   ├── registry_store.py  # table-backed registry (control plane)
+│   │   ├── registry_sync.py   # sync registry.yml -> OPS.PIPELINE_REGISTRY
+│   │   └── sample_source.py   # zero-dependency in-code source
+│   └── cdc/              # CDC + Snowpipe Streaming (continuous; see cdc/README.md)
+│       ├── config/registry.yml   # CDC pipeline registry (CDCSpec)
+│       ├── cdc_config.py      # typed loader; delegates per-source validation
+│       ├── run_cdc.py         # runner: python -m pipelines.cdc.run_cdc <name>
+│       ├── streaming_writer.py    # Snowpipe Streaming SDK writer
+│       ├── checkpoint_store.py    # durable position (file local / table in SPCS)
+│       └── sources/           # one package per source
+│           ├── base.py            # CDCAdapter contract
+│           ├── mysql/             # verified (adapter.py + config.py + README.md)
+│           ├── postgres/          # reference (unverified)
+│           ├── sqlserver/         # reference (unverified)
+│           └── generic/           # reference (unverified)
+├── sources/              # optional custom dlt source modules
+├── sql/                  # base/dev/prod bootstrap DDL
+│   └── cdc/              # CDC setup DDL + object_templates/ (landing/pipe/DT)
 ├── deploy/
-│   ├── spcs/             # Dockerfile, job.yaml, service.yaml
+│   ├── spcs/             # Dockerfile, job.yaml, service.yaml, cdc_service.tmpl.yaml
 │   └── tasks/            # generate_tasks.py (one CREATE TASK per pipeline)
-├── tests/                # DuckDB smoke test (no Snowflake needed)
+├── tests/                # DuckDB smoke test + config unit tests (no Snowflake needed)
 ├── docs/development-gameplan/   # this gameplan site
 ├── .dlt/
 │   ├── config.toml       # non-secret defaults (committed)
 │   └── secrets.toml.example  # template (committed); copy → secrets.toml
-├── .github/workflows/ci.yml
+├── .github/workflows/       # ci.yml (offline checks) + deploy.yml (OIDC deploy)
 └── pyproject.toml
 ```
 
