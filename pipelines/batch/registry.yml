@@ -1,5 +1,5 @@
 # Pipeline registry — the single source of truth for every dlt pipeline in this
-# repo. The runner (pipelines/run.py) and the task generator
+# repo. The runner (pipelines/batch/run.py) and the task generator
 # (deploy/tasks/generate_tasks.py) both read this file.
 #
 # Add a pipeline by appending an entry under `pipelines:`. Anything you set in

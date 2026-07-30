@@ -1,7 +1,7 @@
-"""Typed model and loader for pipelines/registry.yml.
+"""Typed model and loader for pipelines/batch/registry.yml.
 
 Keeps registry parsing/validation separate from execution so both the runner
-(pipelines/run.py) and the task generator (deploy/tasks/generate_tasks.py) can
+(pipelines/batch/run.py) and the task generator (deploy/tasks/generate_tasks.py) can
 reuse it without importing any execution dependencies.
 """
 

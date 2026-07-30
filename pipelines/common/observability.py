@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pipelines.models import PipelineSpec
+    from pipelines.batch.models import PipelineSpec
 
 _LOG_CONFIGURED: bool = False
 
