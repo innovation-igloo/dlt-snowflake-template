@@ -4,7 +4,7 @@ import DataTable from '../components/DataTable';
 import CodeBlock from '../components/CodeBlock';
 import Note from '../components/Note';
 
-const REGISTRY_YML = `<span class="cmt"># pipelines/registry.yml — one entry per pipeline</span>
+const REGISTRY_YML = `<span class="cmt"># pipelines/batch/registry.yml — one entry per pipeline</span>
 defaults:
   destination: snowflake
   load_warehouse: DLT_WH        <span class="cmt"># shared Gen2 multi-cluster WH</span>
@@ -20,8 +20,8 @@ pipelines:
       backend: connectorx`;
 
 const RUNNER = `<span class="cmt"># one image, any pipeline — the name is just an argument</span>
-python -m pipelines.run pg_public
-python -m pipelines.run --group batch_hourly   <span class="cmt"># several pipelines, one job</span>`;
+python -m pipelines.batch.run pg_public
+python -m pipelines.batch.run --group batch_hourly   <span class="cmt"># several pipelines, one job</span>`;
 
 const WAREHOUSE_SQL = `<span class="kw">CREATE WAREHOUSE</span> DLT_WH
   WAREHOUSE_SIZE = XSMALL
@@ -234,7 +234,7 @@ export default function Scaling() {
                     dlt source from each entry&apos;s <code>source</code> + <code>config</code> — one
                     container image, N configs — and a generator emits one Task per pipeline.
                   </p>
-                  <CodeBlock label="pipelines/registry.yml" html={REGISTRY_YML} />
+                  <CodeBlock label="pipelines/batch/registry.yml" html={REGISTRY_YML} />
                   <CodeBlock label="run any pipeline by name" html={RUNNER} />
                   <CodeBlock label="deploy/tasks — one Task per pipeline" html={TASK_SQL} />
                   <Note variant="tip">

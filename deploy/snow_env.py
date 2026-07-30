@@ -8,7 +8,7 @@ of the credential on disk.
 Usage (see the Makefile `snow-env` / `run-sf` targets):
 
     eval "$(uv run python -m deploy.snow_env innovation-igloo)"
-    DLT_DESTINATION=snowflake python -m pipelines.run pg_public
+    DLT_DESTINATION=snowflake python -m pipelines.batch.run pg_public
 
 Emits, for whatever keys the connection defines:
   * dlt destination : DESTINATION__SNOWFLAKE__CREDENTIALS__{HOST,USERNAME,ROLE,

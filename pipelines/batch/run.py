@@ -1,10 +1,10 @@
-"""Generic dlt pipeline runner driven by pipelines/registry.yml.
+"""Generic dlt pipeline runner driven by pipelines/batch/registry.yml.
 
 Usage:
-    python -m pipelines.run <name>        # run one pipeline by name
-    python -m pipelines.run --group G     # run every pipeline in group G
-    python -m pipelines.run --all         # run every pipeline sequentially
-    python -m pipelines.run --list        # print the registry and exit
+    python -m pipelines.batch.run <name>        # run one pipeline by name
+    python -m pipelines.batch.run --group G     # run every pipeline in group G
+    python -m pipelines.batch.run --all         # run every pipeline sequentially
+    python -m pipelines.batch.run --list        # print the registry and exit
 
 One container image, N configs: the source is built dynamically from each
 registry entry's `source` + `config`, then loaded into Snowflake.
@@ -23,7 +23,7 @@ isolated per-developer schema such as DEV_TONY).
 
 Config source (control plane):
   Specs are read from the DLT_DB.OPS.PIPELINE_REGISTRY table in Snowflake/SPCS
-  and from pipelines/registry.yml for local dev. DLT_REGISTRY_SOURCE selects:
+  and from pipelines/batch/registry.yml for local dev. DLT_REGISTRY_SOURCE selects:
     * "auto"  (default) -> table when an SPCS session token is mounted, else YAML
     * "table" -> always read the registry table
     * "yaml"  -> always read registry.yml
@@ -41,8 +41,8 @@ from typing import Any
 
 import dlt
 
-from pipelines.models import PipelineSpec, load_registry
-from pipelines.observability import configure_logging, record_run
+from pipelines.batch.models import PipelineSpec, load_registry
+from pipelines.common.observability import configure_logging, record_run
 
 # Module-level logger used before a per-pipeline adapter is available (e.g. in main).
 log = logging.getLogger("dlt_pipeline")
@@ -86,7 +86,7 @@ def build_source(spec: PipelineSpec):
     if spec.source == "sample":
         # Zero-dependency in-code generator; works locally and inside SPCS (no
         # external source, no secret). See pipelines/sample_source.py.
-        from pipelines.sample_source import sample_source  # noqa: PLC0415
+        from pipelines.batch.sample_source import sample_source  # noqa: PLC0415
 
         return sample_source(
             n_customers=cfg.get("n_customers", 5),
@@ -155,9 +155,9 @@ def _registry_mode() -> str:
     """
     mode = os.environ.get("DLT_REGISTRY_SOURCE", "auto").lower()
     if mode == "auto":
-        from pipelines import registry_store  # noqa: PLC0415
+        from pipelines.common.snowflake_session import in_spcs  # noqa: PLC0415
 
-        return "table" if registry_store._in_spcs() else "yaml"
+        return "table" if in_spcs() else "yaml"
     if mode not in ("table", "yaml"):
         raise ValueError(
             f"DLT_REGISTRY_SOURCE must be auto|table|yaml, got '{mode}'"
@@ -177,7 +177,7 @@ def resolve_specs(args: argparse.Namespace) -> list[PipelineSpec]:
     log.info("resolving pipeline specs from %s", mode)
 
     if mode == "table":
-        from pipelines import registry_store  # noqa: PLC0415
+        from pipelines.batch import registry_store  # noqa: PLC0415
 
         if args.all or args.list:
             return registry_store.get_all()
@@ -195,7 +195,7 @@ def resolve_specs(args: argparse.Namespace) -> list[PipelineSpec]:
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="pipelines.run",
+        prog="pipelines.batch.run",
         description="Run dlt pipelines registered in registry.yml.",
     )
     group = parser.add_mutually_exclusive_group(required=True)

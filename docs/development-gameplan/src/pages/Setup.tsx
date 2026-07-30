@@ -122,7 +122,7 @@ export default function Setup() {
           <code>sample</code> pipeline is an in-code generator, so it runs in an SPCS container with{' '}
           <b>no source secret</b> — the fastest proof the whole path works. For a real source, its
           credential lives in a Snowflake <b>SECRET</b> that the dev spec binds into the container env var
-          named by <code>ENVVAR</code>; <code>pipelines/run.py</code> resolves the registry&apos;s{' '}
+          named by <code>ENVVAR</code>; <code>pipelines/batch/run.py</code> resolves the registry&apos;s{' '}
           <code>secret:</code> ref through <code>dlt.secrets</code>, which reads that env var.{' '}
           <code>DLT_DATASET</code> (defaulting to <code>DEV_&lt;snowflake_user&gt;</code> from your
           connection) targets your isolated schema. The container reads its config from{' '}

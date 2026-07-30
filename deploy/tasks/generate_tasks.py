@@ -28,7 +28,7 @@ from pathlib import Path
 # Make the repo root importable so `pipelines` resolves when run as a module or script.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from pipelines.models import PipelineSpec, load_registry  # noqa: E402
+from pipelines.batch.models import PipelineSpec, load_registry  # noqa: E402
 
 # Stage holding the SPCS job spec template (see sql/base/03_registry.sql).
 # The image path lives inside the template, not here.

@@ -12,6 +12,10 @@ dist/
 ~/.dlt/
 *.duckdb
 
+# CDC local capture checkpoints (pipelines/cdc). Ephemeral position state written
+# by `make cdc-run`; SPCS uses the DLT_DB.OPS.CDC_CHECKPOINTS table instead.
+.cdc_*.json
+
 # Make / emitted SQL artifacts
 build/
 
@@ -23,3 +27,6 @@ build/
 
 # Local agent onboarding notes (not part of the published template)
 TG-AGENT.md
+
+# Local backlog notes (not part of the published template)
+BACK-LOG.md

@@ -17,8 +17,14 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Import check
-        run: python -c "import pipelines.run, pipelines.models"
+        run: python -c "import pipelines.batch.run, pipelines.batch.models, pipelines.common.observability, pipelines.common.snowflake_session"
+      - name: Import check (CDC subsystem)
+        # CDC modules defer the Snowpipe Streaming SDK + drivers, so they import
+        # without the `cdc` extra. This guards the package wiring stays intact.
+        run: python -c "import pipelines.cdc.run_cdc, pipelines.cdc.cdc_config, pipelines.cdc.checkpoint_store, pipelines.cdc.sources"
       - name: List registry
-        run: python -m pipelines.run --list
+        run: python -m pipelines.batch.run --list
+      - name: List CDC registry
+        run: python -m pipelines.cdc.run_cdc --list
       - name: Tests
         run: pytest -q
