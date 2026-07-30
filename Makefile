@@ -13,10 +13,14 @@ UV          ?= uv
 EXTRAS      ?= dev                                   # space-separated: EXTRAS="dev postgres"
 EXTRA_FLAGS := $(foreach e,$(EXTRAS),--extra $(e))
 UV_RUN      := $(UV) run $(EXTRA_FLAGS)
+# CDC subsystem env (snowpipe-streaming + mysql). Own line: an inline '#' would
+# bake trailing spaces into the value.
+UV_RUN_CDC  := $(UV) run --extra cdc
 
 DEST        ?= duckdb                                # default destination for `make run`
 NAME        ?=                                       # pipeline name for `make run`
 GROUP       ?=                                       # or a pipeline group for `make run`
+DURATION    ?= 60                                    # cdc-run stream seconds (0 = forever)
 
 SNOW_CONN   ?=                                       # optional named snow connection
 SNOW        := snow sql $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
@@ -30,6 +34,11 @@ SECRET      ?=                                       # e.g. DLT_DB.OPS.PG_PUBLIC
 ENVVAR      ?=                                       # e.g. SOURCES__PG_PUBLIC__CREDENTIALS
 EAI         ?=                                       # optional External Access Integration
 SPECS_STAGE := @DLT_DB.DEPLOY.SPECS
+
+# CDC-in-SPCS service knobs (see the "CDC in Snowflake" targets)
+CDC_POOL    ?= DLT_POOL                              # compute pool the CDC service runs on
+KEY_SECRET  ?=                                       # SECRET holding the RSA private-key PEM body
+SRC_SECRET  ?=                                       # SECRET holding the source DB password
 
 # Laptop -> Snowflake auth reused from a `snow` CLI connection (no secrets.toml)
 CONN        ?=                                       # snow connection name (blank = default_connection_name)
@@ -53,6 +62,8 @@ endef
 
 .PHONY: help doctor install secrets setup \
         test test-config lint fmt list run \
+        cdc-list cdc-reset cdc-run \
+        cdc-spec-upload cdc-service-up cdc-service-status cdc-service-down \
         docs-install docs-dev docs-build \
         sync-sql tasks-sql emit \
         setup-base setup-dev setup-prod \
@@ -112,14 +123,67 @@ fmt: ## Format with ruff
 	$(UV_RUN) ruff format .
 
 list: ## List pipelines declared in registry.yml
-	DLT_REGISTRY_SOURCE=yaml $(UV_RUN) python -m pipelines.run --list
+	DLT_REGISTRY_SOURCE=yaml $(UV_RUN) python -m pipelines.batch.run --list
 
 run: ## Run a pipeline locally (make run NAME=pg_public [DEST=duckdb])
 	@if [ -z "$(NAME)$(GROUP)" ]; then \
 		echo "Set NAME=<pipeline> or GROUP=<group>. See 'make list'."; \
 		exit 2; \
 	fi
-	DLT_REGISTRY_SOURCE=yaml DLT_DESTINATION=$(DEST) $(UV_RUN) python -m pipelines.run $(if $(GROUP),--group $(GROUP),$(NAME))
+	DLT_REGISTRY_SOURCE=yaml DLT_DESTINATION=$(DEST) $(UV_RUN) python -m pipelines.batch.run $(if $(GROUP),--group $(GROUP),$(NAME))
+
+##@ CDC (Snowpipe Streaming)
+# Continuous change-data-capture peer to the batch runner. Streams source changes
+# into Snowflake via the Snowpipe Streaming SDK. Config lives in
+# pipelines/cdc/config/registry.yml; see pipelines/cdc/README.md for source + object setup.
+
+cdc-list: ## List CDC pipelines declared in pipelines/cdc/config/registry.yml
+	$(UV_RUN_CDC) python -m pipelines.cdc.run_cdc --list
+
+cdc-reset: ## Set a CDC pipeline's capture position to the source head, then exit (make cdc-reset NAME=orders_cdc)
+	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>. See 'make cdc-list'."; exit 2; fi
+	$(UV_RUN_CDC) python -m pipelines.cdc.run_cdc $(NAME) --reset
+
+cdc-run: ## Stream a CDC pipeline locally (make cdc-run NAME=orders_cdc [DURATION=0 for forever])
+	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>. See 'make cdc-list'."; exit 2; fi
+	$(UV_RUN_CDC) python -m pipelines.cdc.run_cdc $(NAME) --duration $(DURATION)
+
+##@ CDC in Snowflake (SPCS service; live, requires a snow connection)
+# A CDC pipeline runs as a LONG-RUNNING service (not a scheduled job). It pays for
+# pool nodes while running. Prereqs: image pushed, cdc-spec-upload done, the SECRET
+# objects + object DDL from sql/cdc/ applied. See pipelines/cdc/README.md.
+
+cdc-spec-upload: ## Upload the CDC service spec template to @DLT_DB.DEPLOY.SPECS
+	@$(call hdr,Upload CDC service spec -> @DLT_DB.DEPLOY.SPECS)
+	@$(SNOW) -q "PUT file://deploy/spcs/cdc_service.tmpl.yaml $(SPECS_STAGE) AUTO_COMPRESS=FALSE OVERWRITE=TRUE;" \
+	  && printf '\033[0;32m✓ uploaded cdc_service.tmpl.yaml\033[0m\n' \
+	  || { printf '\033[0;31m✗ upload failed\033[0m\n'; exit 1; }
+
+cdc-service-up: ## Start a continuous CDC service (NAME= KEY_SECRET= SRC_SECRET= [EAI=] [CDC_POOL=])
+	@if [ -z "$(NAME)" ] || [ -z "$(KEY_SECRET)" ] || [ -z "$(SRC_SECRET)" ]; then \
+		echo "Set NAME, KEY_SECRET, SRC_SECRET. Example:"; \
+		echo "  make cdc-service-up NAME=orders_cdc KEY_SECRET=DLT_DB.OPS.CDC_KEY SRC_SECRET=DLT_DB.OPS.CDC_SRC_PW EAI=cdc_mysql_eai"; \
+		exit 2; \
+	fi
+	@if [ -z "$(EAI)" ]; then echo "WARNING: EAI empty — a CDC source is external, so egress usually needs an EXTERNAL_ACCESS_INTEGRATION."; fi
+	@$(call hdr,Start CDC service cdc_$(NAME) in $(CDC_POOL))
+	@$(SNOW) -q "DROP SERVICE IF EXISTS DLT_DB.DEPLOY.cdc_$(NAME);" >/dev/null 2>&1 || true
+	@$(SNOW) -q "CREATE SERVICE DLT_DB.DEPLOY.cdc_$(NAME) IN COMPUTE POOL $(CDC_POOL) FROM $(SPECS_STAGE) SPECIFICATION_TEMPLATE_FILE='cdc_service.tmpl.yaml' $(if $(EAI),EXTERNAL_ACCESS_INTEGRATIONS = ($(EAI)) ,)MIN_INSTANCES=1 MAX_INSTANCES=1 USING (pipeline => '\"$(NAME)\"', key_secret => '\"$(KEY_SECRET)\"', src_secret => '\"$(SRC_SECRET)\"');" \
+	  && printf '\033[0;32m✓ service cdc_$(NAME) created — check: make cdc-service-status NAME=$(NAME)\033[0m\n' \
+	  || { printf '\033[0;31m✗ service create failed\033[0m\n'; exit 1; }
+
+cdc-service-status: ## Show a CDC service's status + recent logs (make cdc-service-status NAME=orders_cdc)
+	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
+	@$(call hdr,CDC service cdc_$(NAME) status)
+	@$(SNOW_CLI) spcs service status DLT_DB.DEPLOY.cdc_$(NAME) 2>&1 || true
+	@$(SNOW_CLI) spcs service logs DLT_DB.DEPLOY.cdc_$(NAME) --container-name cdc --instance-id 0 --num-lines 50 2>&1 || true
+
+cdc-service-down: ## Stop and drop a CDC service (make cdc-service-down NAME=orders_cdc)
+	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
+	@$(call hdr,Drop CDC service cdc_$(NAME))
+	@$(SNOW) -q "DROP SERVICE IF EXISTS DLT_DB.DEPLOY.cdc_$(NAME);" \
+	  && printf '\033[0;32m✓ dropped cdc_$(NAME)\033[0m\n' \
+	  || { printf '\033[0;31m✗ drop failed\033[0m\n'; exit 1; }
 
 ##@ Docs site
 
@@ -138,7 +202,7 @@ build:
 	@mkdir -p build
 
 sync-sql: build ## Emit registry sync SQL -> build/sync.sql
-	$(UV_RUN) python -m pipelines.registry_sync --emit-sql --prune > build/sync.sql
+	$(UV_RUN) python -m pipelines.batch.registry_sync --emit-sql --prune > build/sync.sql
 	@echo "Wrote build/sync.sql"
 
 tasks-sql: build ## Emit per-pipeline Task DDL -> build/tasks.sql
@@ -251,7 +315,7 @@ run-sf: ## Run a pipeline from your laptop to Snowflake via a snow connection (N
 	  DESTINATION__SNOWFLAKE__CREDENTIALS__ROLE=$(DEV_ROLE) SNOWFLAKE_ROLE=$(DEV_ROLE) \
 	  DESTINATION__SNOWFLAKE__CREDENTIALS__WAREHOUSE=$(DEV_WH) SNOWFLAKE_WAREHOUSE=$(DEV_WH) \
 	  DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE=$(SF_DATABASE) DLT_DATASET="$$ds" \
-	  $(UV_RUN) python -m pipelines.run $(NAME) && \
+	  $(UV_RUN) python -m pipelines.batch.run $(NAME) && \
 	  echo "Ran '$(NAME)' -> $(SF_DATABASE).$$ds as $(DEV_ROLE) using snow connection '$(CONN)'."
 
 ##@ Snowflake apply (live; requires a snow connection)

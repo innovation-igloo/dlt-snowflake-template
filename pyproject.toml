@@ -20,10 +20,18 @@ postgres = ["psycopg2-binary"]
 mssql    = ["pyodbc"]
 mysql    = ["pymysql"]
 oracle   = ["oracledb"]
-dev      = ["duckdb", "dlt[duckdb]", "pytest>=8", "ruff"]
+# CDC + Snowpipe Streaming subsystem (pipelines/cdc). The snowpipe-streaming PyPI
+# package is the High-Performance Architecture SDK; it exposes
+# `from snowflake.ingest.streaming import StreamingIngestClient`. mysql-replication
+# + pymysql back the verified mysql_binlog adapter. Reference adapters (postgres_wal,
+# sqlserver_cdc, generic_incremental) reuse the postgres/mssql extras + sqlalchemy.
+cdc      = ["snowpipe-streaming>=1.6", "mysql-replication>=1.0", "pymysql"]
+dev      = ["duckdb", "dlt[duckdb]", "pytest>=8", "ruff>=0.15,<0.16"]
 
-[tool.setuptools]
-packages = ["pipelines"]
+[tool.setuptools.packages.find]
+# Auto-discover pipelines + every subpackage (batch, common, cdc, cdc.sources.*)
+# so adding a new CDC source package needs no pyproject edit.
+include = ["pipelines*"]
 
 [tool.ruff]
 line-length = 100

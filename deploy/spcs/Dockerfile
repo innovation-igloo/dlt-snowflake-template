@@ -38,8 +38,10 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY pipelines/ ./pipelines/
 # uv pip install into the system environment (no venv); far faster than pip.
-RUN uv pip install --system --no-cache ".[postgres,mssql,mysql]"
+# The `cdc` extra adds the Snowpipe Streaming SDK + mysql-replication so the same
+# image runs both the batch runner and the pipelines.cdc streaming service.
+RUN uv pip install --system --no-cache ".[postgres,mssql,mysql,cdc]"
 
 COPY .dlt/config.toml ./.dlt/config.toml
 
-ENTRYPOINT ["python", "-m", "pipelines.run"]
+ENTRYPOINT ["python", "-m", "pipelines.batch.run"]
