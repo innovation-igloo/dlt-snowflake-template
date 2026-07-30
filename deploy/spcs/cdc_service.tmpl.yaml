@@ -1,0 +1,60 @@
+# SPCS service spec template for a continuous CDC + Snowpipe Streaming pipeline.
+#
+# This is the "run CDC in Snowflake" spec. Unlike the batch dlt jobs (run-to-
+# completion, fired by cron Tasks), a CDC pipeline is a LONG-RUNNING service: the
+# container streams source changes continuously via the Snowpipe Streaming SDK.
+#
+# Uploaded to @DLT_DB.DEPLOY.SPECS (see sql/base/03_registry.sql + Makefile
+# `cdc-spec-upload`) and launched as a service (see Makefile `cdc-service-up`):
+#
+#   CREATE SERVICE DLT_DB.DEPLOY.cdc_<pipeline>
+#     IN COMPUTE POOL DLT_POOL
+#     FROM @DLT_DB.DEPLOY.SPECS
+#       SPECIFICATION_TEMPLATE_FILE = 'cdc_service.tmpl.yaml'
+#     EXTERNAL_ACCESS_INTEGRATIONS = (<eai>)     -- egress to the source DB
+#     USING (
+#       pipeline   => '<pipeline>',              -- name in pipelines/cdc/config/registry.yml
+#       key_secret => 'DLT_DB.OPS.<KEY_SECRET>', -- SECRET holding the RSA private-key PEM body
+#       src_secret => 'DLT_DB.OPS.<SRC_SECRET>'  -- SECRET holding the source DB password
+#     )
+#     MIN_INSTANCES = 1 MAX_INSTANCES = 1;
+#
+# COST: a service pays for compute-pool nodes for as long as it runs, even while
+# idle between changes. That is inherent to continuous CDC — size the pool node
+# accordingly and suspend/drop the service (Makefile `cdc-service-down`) when not
+# needed. Batch pipelines should stay on the Task + job pattern.
+#
+# AUTH: Snowpipe Streaming requires key-pair. The service user's private-key PEM
+# body is mounted from {{ key_secret }} into the CDC_PRIVATE_KEY env var, which
+# pipelines/cdc/config/registry.yml references via snowflake.private_key_env. The source
+# DB password is mounted from {{ src_secret }} into SOURCE_PASSWORD, which the
+# registry references as ${SOURCE_PASSWORD}. The durable checkpoint store connects
+# with the ambient SPCS OAuth token (no key needed for that path).
+spec:
+  containers:
+    - name: cdc
+      image: /DLT_DB/DEPLOY/IMAGES/dlt-pipeline:latest
+      # Override the image ENTRYPOINT (python -m pipelines.batch.run) with the CDC loop.
+      command:
+        - python
+        - -m
+        - pipelines.cdc.run_cdc
+        - {{ pipeline }}
+        - --duration
+        - "0"
+      env:
+        # registry_store / checkpoint_store read DLT_DB.OPS with these connector
+        # vars over the ambient SPCS OAuth token.
+        SNOWFLAKE_DATABASE: DLT_DB
+        SNOWFLAKE_WAREHOUSE: DLT_WH
+        DLT_REGISTRY_SOURCE: auto
+        LOG_LEVEL: INFO
+      secrets:
+        # RSA private-key PEM body -> CDC_PRIVATE_KEY (snowflake.private_key_env).
+        - snowflakeSecret: {{ key_secret }}
+          secretKeyRef: secret_string
+          envVarName: CDC_PRIVATE_KEY
+        # Source DB password -> SOURCE_PASSWORD (registry source.password: ${SOURCE_PASSWORD}).
+        - snowflakeSecret: {{ src_secret }}
+          secretKeyRef: secret_string
+          envVarName: SOURCE_PASSWORD

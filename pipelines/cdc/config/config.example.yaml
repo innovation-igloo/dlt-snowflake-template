@@ -1,0 +1,37 @@
+# CDC + Snowpipe Streaming config. Copy to config.yaml and fill in.
+# Keep real passwords / key paths out of version control.
+
+source:
+  # type: mysql_binlog (VERIFIED) | postgres_wal | sqlserver_cdc | generic_incremental (REFERENCE)
+  type: mysql_binlog
+  host: your-db-host.rds.amazonaws.com
+  port: 3306
+  user: cdc_reader
+  password: ${SOURCE_PASSWORD}      # or paste; prefer env/secret injection
+  schema: my_schema
+  table: my_table
+  primary_key: [id]                 # used by the Dynamic Table for dedup/merge
+  server_id: 43790055               # mysql_binlog only: unique across replicas
+  checkpoint_file: .cdc_ckpt.json
+  # postgres_wal:  dbname, slot
+  # sqlserver_cdc: database, capture_instance, poll_seconds
+  # generic_incremental: sqlalchemy_url, cursor_column, poll_seconds, batch_limit
+
+snowflake:
+  account: MYORG-MYACCOUNT          # org-account identifier
+  user: CDC_LOADER                  # TYPE=SERVICE user with key-pair
+  role: CDC_ROLE                    # must own the target schema (to create the pipe)
+  private_key_path: ~/.snowflake/keys/cdc_loader_rsa.p8
+  database: MY_DB
+  schema: MY_SCHEMA
+  landing_table: MY_TABLE_CDC_STREAM
+  pipe: MY_TABLE_CDC_PIPE           # must NOT end in -STREAMING (reserved)
+  current_table: MY_TABLE_CDC_CURRENT
+
+streaming:
+  channel: cdc_ch
+  flush_interval_s: 1.0             # lower = fresher; higher = larger, more efficient batches
+
+dynamic_table:
+  target_lag: "1 minute"            # lower if the merged current-state table must be fresher
+  warehouse: MY_WH

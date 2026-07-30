@@ -1,0 +1,53 @@
+# CDC pipeline registry — the single source of truth for every Snowpipe Streaming
+# CDC pipeline in this repo. The CDC runner (pipelines/cdc/run_cdc.py) and the SPCS
+# service both read this file (loaded + validated by pipelines/cdc/cdc_config.py).
+#
+# This is the streaming peer to pipelines/registry.yml (the batch dlt registry).
+# Add a CDC pipeline by appending an entry under `pipelines:`. Anything under
+# `defaults` is merged into every pipeline (per top-level block) unless overridden.
+#
+# SECRETS ARE NEVER STORED HERE. Use ${ENV_VAR} references for the source password
+# and the Snowflake private key; those are expanded at load time from the shell
+# locally, and from mounted SPCS secrets in-cluster. See pipelines/cdc/README.md.
+#
+# Scope: only source.type = mysql_binlog is verified/supported. postgres_wal,
+# sqlserver_cdc, and generic_incremental are reference adapters and are rejected
+# by cdc_config.validate() until adapted + verified.
+
+defaults:
+  streaming:
+    channel: cdc_ch
+    flush_interval_s: 1.0        # lower = fresher; higher = larger, more efficient batches
+  dynamic_table:
+    target_lag: "1 minute"       # lower if the merged current-state table must be fresher
+    warehouse: DLT_WH
+
+pipelines:
+  # --- Example: MySQL / Amazon RDS binlog CDC (VERIFIED) ----------------------
+  - name: orders_cdc
+    source:
+      type: mysql_binlog
+      host: your-db-host.rds.amazonaws.com
+      port: 3306
+      user: cdc_reader
+      password: ${SOURCE_PASSWORD}      # expanded from env / mounted SPCS secret
+      schema: my_schema
+      table: orders
+      primary_key: [id]                 # drives Dynamic Table dedup/merge
+      server_id: 43790055               # unique across replicas
+      checkpoint_file: .cdc_orders_ckpt.json   # local backend only; SPCS uses the checkpoint table
+    snowflake:
+      account: SFSENORTHAMERICA-INNOVATION_IGLOO
+      user: CDC_LOADER                  # TYPE=SERVICE user with key-pair
+      role: CDC_ROLE                    # must own the target schema (to create the pipe)
+      # Local: point at a .p8 file. SPCS: set private_key_env to the mounted secret's env var.
+      private_key_path: ~/.snowflake/keys/cdc_loader_rsa.p8
+      # private_key_env: CDC_PRIVATE_KEY
+      database: MY_DB
+      schema: MY_SCHEMA
+      landing_table: ORDERS_CDC_STREAM
+      pipe: ORDERS_CDC_PIPE             # must NOT end in -STREAMING (reserved)
+      current_table: ORDERS_CDC_CURRENT
+    dynamic_table:
+      target_lag: "1 minute"
+      warehouse: DLT_WH
