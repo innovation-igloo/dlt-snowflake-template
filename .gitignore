@@ -34,6 +34,6 @@ TG-AGENT.md
 # Local backlog notes (not part of the published template)
 BACK-LOG.md
 
-# Working record for the weekend-warriors port: the plan, the running notes and the
-# HTML `make plan` renders from them. Author-local, like TG-AGENT.md and BACK-LOG.md.
+# Working record for an in-progress port: the plan, the running notes and the HTML
+# `make plan` renders from them. Author-local, like TG-AGENT.md and BACK-LOG.md.
 .dlt-update-template/
