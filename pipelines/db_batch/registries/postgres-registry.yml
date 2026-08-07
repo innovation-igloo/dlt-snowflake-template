@@ -1,0 +1,48 @@
+# Relational source registry -- worked example against Postgres via sql_database.
+#
+# Anything set in `defaults` is merged into every pipeline in THIS FILE unless the
+# pipeline overrides it.
+#
+# SECRETS ARE NEVER STORED HERE. The `secret:` prefix marks a reference into
+# .dlt/secrets.toml (locally) or a Snowflake SECRET bound to an env var (in SPCS).
+
+defaults:
+  destination: snowflake
+  dataset_name: RAW
+  write_disposition: merge
+  load_warehouse: DLT_WH       # see sql/prod/02_compute.sql
+  compute_pool: DLT_POOL       # see sql/prod/02_compute.sql
+
+pipelines:
+  # NO `schedule:` here, deliberately. This is a SHAPE example: it shows how to declare a
+  # sql_database source, and you will point it at your own database rather than run this
+  # one. A schedule would make it a production Task on the next `make tasks-apply`.
+  #
+  # To schedule it, add all four:
+  #
+  #   schedule: "0 * * * *"                        # cron, UTC
+  #   secret: DLT_DB.OPS.PG_CREDENTIALS            # the Snowflake SECRET object
+  #   env_var: SOURCES__PG_PUBLIC__CREDENTIALS     # what `secret:` below resolves through
+  #   external_access: PG_EGRESS_EAI               # a container has no egress by default
+  #
+  # Validation requires the last three once `schedule` is set, because a Task passes no
+  # arguments and nobody is watching when it fires. Copy 02_external_access.sql and
+  # 03_secrets.sql from a generated source (`make new-source`) and adjust the host: a
+  # database needs its own port in the network rule, not 443.
+  - name: pg_public
+    source: sql_database
+    dataset_name: RAW_PG
+    write_disposition: merge
+    group: batch_hourly          # pipelines sharing a group can be run together
+    config:
+      # dlt resolves this from [sources.pg_public.credentials], which holds
+      # drivername / host / port / database / username / password.
+      credentials: "secret:sources.pg_public.credentials"
+      schema: public             # source schema to reflect
+      backend: connectorx        # fastest backend for Postgres
+      # table_names: ["orders", "customers"]   # optional allow-list
+      #
+      # NOTE: this example reflects the whole schema and merges, but declares no
+      # incremental cursor, so every run re-reads every row. That is fine for a small
+      # source and wrong for a large one. See the dlt sql_database docs for
+      # incremental loading before pointing this at production volume.
