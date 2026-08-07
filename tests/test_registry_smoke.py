@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -11,8 +10,6 @@ import pytest
 # Ensure `import pipelines.*` works when pytest is run from the repo root
 # without the package installed in the active environment.
 _ROOT = Path(__file__).parent.parent.resolve()
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
 
 # Guard: skip the entire module when the core runtime deps are absent.
 pytest.importorskip("dlt")
@@ -20,20 +17,26 @@ pytest.importorskip("duckdb")
 
 import dlt  # noqa: E402  (must follow importorskip)
 
-from pipelines.batch.models import PipelineSpec, RegistryError, load_registry  # noqa: E402
+from pipelines.common.models import (  # noqa: E402
+    ALL_SOURCES,
+    PipelineSpec,
+    RegistryError,
+    load_all_registries,
+    load_registry,
+)
 
 
 # ---------------------------------------------------------------------------
-# Registry unit tests (pure Python — no I/O beyond reading registry.yml)
+# Registry unit tests (pure Python — no I/O beyond reading the registry files)
 # ---------------------------------------------------------------------------
 
 
 def test_registry_loads_and_validates() -> None:
-    registry = load_registry()
+    registry = load_all_registries()
     assert len(registry.pipelines) >= 1, "registry must contain at least one pipeline"
 
     for spec in registry.pipelines:
-        assert spec.source in ("sql_database", "rest_api", "sample"), (
+        assert spec.source in ALL_SOURCES, (
             f"unsupported source '{spec.source}' in pipeline '{spec.name}'"
         )
         assert isinstance(spec.config, dict) and spec.config, (
@@ -122,9 +125,10 @@ def test_sql_database_smoke_to_duckdb(
     )
 
     # ── Run the pipeline ──────────────────────────────────────────────────────
-    from pipelines.batch.run import run_pipeline  # noqa: PLC0415
+    from pipelines.run import build_source  # noqa: PLC0415
+    from pipelines.common.runner import run_pipeline  # noqa: PLC0415
 
-    run_pipeline(spec)
+    run_pipeline(spec, build_source)
 
     # ── Assert 3 rows landed in duckdb ───────────────────────────────────────
     # Re-attach to the same pipeline; DLT_DATA_DIR is still set to tmp_path so
@@ -137,3 +141,48 @@ def test_sql_database_smoke_to_duckdb(
     with pipeline.sql_client() as c:
         rows = c.execute_sql("SELECT COUNT(*) FROM customers")
     assert rows[0][0] == 3, f"expected 3 rows, got {rows[0][0]}"
+
+
+# ---------------------------------------------------------------------------
+# rest_api source construction (offline — builds the source, sends no request)
+# ---------------------------------------------------------------------------
+
+
+def test_rest_api_source_builds_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every rest_api pipeline must CONSTRUCT, which is more than a config-shape check.
+
+    Building a rest_api source resolves its auth block, so this fails on a malformed
+    `client.auth`, an unresolvable `secret:` reference, or a config key dlt does not
+    recognise -- all of which otherwise surface for the first time in a scheduled SPCS
+    run, where nobody is watching.
+
+    THE CREDENTIAL IS SET HERE, NOT IN THE CI WORKFLOW. The token has to resolve even
+    though no HTTP request is sent, and `.dlt/secrets.toml` is gitignored, so without
+    this the test would pass locally and fail in CI. Declaring the dummy in the test
+    that needs it keeps that requirement visible; a workflow-level env var is action at
+    a distance that breaks anyone running pytest on a fresh clone.
+    """
+    registry = load_all_registries()
+    specs = [s for s in registry.pipelines if s.source == "rest_api"]
+    if not specs:
+        pytest.skip("no rest_api pipelines in the registry")
+
+    from pipelines.api_batch.run import build_source  # noqa: PLC0415 — after the skip check, so an absent dlt skips instead of erroring at import
+
+    for spec in specs:
+        # The env var a Snowflake SECRET would bind to in SPCS. Same path dlt reads
+        # from secrets.toml locally, so this exercises the real resolution chain.
+        if spec.env_var:
+            monkeypatch.setenv(spec.env_var, "ci-dummy-not-a-real-key")
+
+        source = build_source(spec)
+
+        # EVERY SOURCE MUST HAVE ITS OWN SCHEMA NAME. dlt names a source after the
+        # function that declares it, so without `name=spec.name` every rest_api
+        # pipeline here would build a source called "rest_api" and they would share
+        # one stored schema at the destination.
+        assert source.name == spec.name, (
+            f"{spec.name} built a source named {source.name!r}; "
+            "build_source must pass name=spec.name"
+        )
+        assert list(source.resources), f"{spec.name} declared no resources"
