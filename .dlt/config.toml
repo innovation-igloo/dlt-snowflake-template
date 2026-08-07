@@ -1,19 +1,23 @@
 # Non-secret dlt configuration.
 # Secrets (credentials, tokens) go in secrets.toml (see secrets.toml.example).
 # Pipeline-level settings (destination, dataset_name, write_disposition, warehouses)
-# are driven by registry.yml — no need to duplicate them here.
+# are driven by each package's registries/*.yml, so there is no need to duplicate them here.
+#
+# This file IS baked into the SPCS image (see deploy/spcs/Dockerfile). Anything you want to
+# change without a rebuild has to be an env var in the job spec instead. Every setting below
+# has an env-var equivalent: RUNTIME__LOG_LEVEL, DESTINATION__SNOWFLAKE__QUERY_TAG, and so on.
 
 [runtime]
 log_level = "INFO"            # override at runtime with LOG_LEVEL env var
 # dlt sends ANONYMOUS usage telemetry to dltHub by default (outbound HTTPS on every
 # pipeline.run and CLI command: hashed names, elapsed, success). Disabled here so
-# nothing leaves your environment — important for egress-restricted SPCS and
+# nothing leaves your environment, which matters for egress-restricted SPCS and
 # compliance. Set to true (or delete) to re-enable; CLI equivalent: `dlt --disable-telemetry`.
 # This is unrelated to observability (the Snowflake event table / OPS._DLT_RUNS stay put).
 dlthub_telemetry = false
 
 # ---------------------------------------------------------------------------
-# Snowflake destination — query tagging.
+# Snowflake destination: query tagging.
 # dlt query tagging is OFF by default; setting query_tag turns it on. Every
 # Snowflake session dlt opens is then tagged with the operation, source,
 # resource, table, load_id, and pipeline_name (queryable in QUERY_HISTORY /
@@ -24,8 +28,52 @@ dlthub_telemetry = false
 [destination.snowflake]
 query_tag = '{{"operation":"{operation}", "source":"{source}", "resource":"{resource}", "table":"{table}", "load_id":"{load_id}", "pipeline_name":"{pipeline_name}"}}'
 
+# Dataset name normalization: OFF for Snowflake.
+#
+# Left on, dlt lowercases the dataset name to match its naming convention, then the
+# Snowflake destination's casefold_identifier uppercases it straight back, then it is
+# emitted quoted as "RAW_SAMPLE". The round trip cancels out, but dlt logs a WARNING about
+# it on every schema and staging-schema touch, which buries the warnings that matter.
+#
+# Turning it off skips the lowercasing. casefold_identifier still runs and still uppercases,
+# so the schema created is identical.
+#
+# THIS IS SAFE ONLY BECAUSE THIS DESTINATION UPPERCASES. Verified:
+#
+#   dlt.destinations.snowflake().capabilities().casefold_identifier  ->  str.upper
+#   dlt.destinations.duckdb().capabilities().casefold_identifier     ->  str   (identity)
+#
+# So the setting is scoped to [destination.snowflake] deliberately and must NOT be moved to
+# a shared section. For DuckDB the lowercasing is not a round trip: casefold is a no-op, so
+# dlt's normalization is the only thing that decides the schema name, and disabling it would
+# genuinely relocate the data from `raw_sample` to `RAW_SAMPLE`.
+#
+# The consequence, stated so nobody goes looking for a bug: LOCAL `make run-local` STILL EMITS
+# THESE WARNINGS, because local runs use DuckDB. They stop on the Snowflake path, which is
+# the one where log volume matters. Reducing log noise is not worth changing where data
+# lands, so this stays scoped.
+#
+# Check `capabilities().casefold_identifier` before copying this setting to any other
+# destination.
+enable_dataset_name_normalization = false
+
 # ---------------------------------------------------------------------------
-# SQL Database source — optional backend / staging overrides.
+# REST client retries (rest_api sources / pipelines.api_batch).
+#
+# dlt ALREADY retries 5xx and 429 with exponential backoff and honours Retry-After, so
+# these only tune it. Uncomment to adjust.
+#
+# Also settable as RUNTIME__* env vars in an SPCS job spec, which is the point worth
+# remembering: this file is baked into the image, so tuning retries here costs a rebuild
+# while tuning them in the spec does not.
+# ---------------------------------------------------------------------------
+# [runtime]
+# request_max_attempts    = 10
+# request_backoff_factor  = 1.5
+# request_max_retry_delay = 30
+
+# ---------------------------------------------------------------------------
+# SQL Database source (pipelines.db_batch): optional backend / staging overrides.
 # Uncomment and adjust if you want a non-default Arrow backend or staging.
 # ---------------------------------------------------------------------------
 # [sources.sql_database]
