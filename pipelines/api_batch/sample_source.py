@@ -3,13 +3,13 @@
 No external database, no network, no credentials. This is what lets the `sample`
 pipeline run identically everywhere:
 
-    make run    NAME=sample   # local DuckDB
-    make run-sf NAME=sample   # laptop -> Snowflake
-    make dev-run NAME=sample  # in-Snowflake SPCS job (no SECRET needed)
+    make run-local     NAME=sample   # local DuckDB
+    make run-snowflake NAME=sample   # laptop -> Snowflake
+    make run-spcs      NAME=sample   # in-Snowflake SPCS job (no SECRET needed)
 
-It lives under `pipelines/` (not `sources/`) on purpose: the SPCS Dockerfile copies
-`pipelines/` into the image, so this source is baked in and available to the runner
-inside the container.
+It lives inside the `api_batch` package, beside the runner that dispatches to it, because
+the SPCS Dockerfile copies `pipelines/` into the image. A custom source anywhere outside
+`pipelines/` is simply absent from the container.
 """
 
 from __future__ import annotations
