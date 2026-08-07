@@ -1,47 +1,243 @@
-"""Generate one Snowflake Task per pipeline from pipelines/registry.yml.
+"""Generate one Snowflake Task per pipeline from every package's registries/.
 
-Each Task fires on the pipeline's cron schedule and launches a run-to-completion
-SPCS job (EXECUTE JOB SERVICE) on the shared compute pool. The job spec is NOT
-inlined here: it is read from the staged template @DLT_DB.DEPLOY.SPECS and
-parameterised with USING (pipeline => '<name>'). The image and container env live
-in that one template, so adding a pipeline needs no image rebuild and no new
-spec file -- just an INSERT (registry_sync) plus the Task this script emits.
+Each Task fires on the pipeline's cron schedule and launches a run-to-completion SPCS job
+(EXECUTE JOB SERVICE) on the shared compute pool. The job spec is read from
+deploy/spcs/dlt_job.tmpl.yaml, rendered HERE, and inlined into the Task. See section 1
+for why it is not staged and rendered by Snowflake, which is the more obvious design and
+the one this used first.
 
-Usage:
+Adding a pipeline still needs no image rebuild: an INSERT (registry_sync) plus the Task
+this script emits. Changing the image or the container env now means re-running
+`make tasks-apply`, because the spec lives in the Task rather than on a stage.
+
+CONTENTS
+    1. Spec template ........ SPEC_TEMPLATE_PATH, _PLACEHOLDER, render_spec
+    2. Emission ............. task_sql, resume_sql, main
+
+USAGE
     python -m deploy.tasks.generate_tasks            # print CREATE TASK SQL to stdout
-    python -m deploy.tasks.generate_tasks > tasks.sql
+    python -m deploy.tasks.generate_tasks --resume   # print ALTER TASK ... RESUME
+    make tasks-sql                                   # -> build/tasks.sql, review it
+    make tasks-apply                                 # applies both, as DLT_LOADER_ROLE
 
-Before the Tasks work, upload the template once:
-    PUT file://deploy/spcs/dlt_job.tmpl.yaml @DLT_DB.DEPLOY.SPECS
-        AUTO_COMPRESS = FALSE OVERWRITE = TRUE;
+    Run the emitted SQL as DLT_LOADER_ROLE, not as your default role: a Task runs with
+    its OWNER's privileges, so applying as SYSADMIN gives every scheduled load far more
+    than it needs, and changing it later takes a GRANT OWNERSHIP per Task.
 
-Run the emitted SQL as a role that can create tasks and use the pool + warehouse.
-Tasks are created SUSPENDED; uncomment the RESUME lines (and grant EXECUTE TASK)
-to activate them.
+IT EMITS SQL RATHER THAN APPLYING IT
+    Nothing here touches Snowflake. Task DDL is reviewable, diffable and re-runnable only
+    if it exists as text first, and a generator that also executed would make every dry
+    run a production change.
+
+    For the same reason Tasks are created SUSPENDED. Resuming is a deliberate act,
+    because generating a schedule and starting a schedule are different decisions.
+
+    That default is right for a human at a terminal and wrong for CI, which re-applies on
+    every registry change and would stop the schedule each time. CREATE OR ALTER resets a
+    Task to suspended. Hence `--resume`, a separate output applied straight after
+    tasks.sql. See resume_sql.
+
+SCHEDULE IS WHAT MAKES A PIPELINE A TASK
+    A registry entry with no `schedule` is skipped with a comment rather than an error.
+    That is how `sample` stays runnable by hand without ever becoming a production Task,
+    and it means "not scheduled" is expressed by omission rather than by a flag.
+
+    Note this reads only `spec.schedule`. `group` plays no part here; it is a selection
+    convenience for the runner.
+
+NO EXECUTION DEPENDENCIES
+    This imports pipelines.common.models and nothing else from the repo, because CI runs
+    it where neither dlt nor the Snowflake connector is installed. That constraint is why
+    models.py is kept import-free, and ci.yml proves it by importing this module with
+    both packages blocked.
 """
 
 from __future__ import annotations
 
+import argparse
+import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # Make the repo root importable so `pipelines` resolves when run as a module or script.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from pipelines.batch.models import PipelineSpec, load_registry  # noqa: E402
+from pipelines.common.models import (  # noqa: E402
+    PipelineSpec,
+    RegistryError,
+    load_all_registries,
+    resolve_database,
+)
 
-# Stage holding the SPCS job spec template (see sql/base/03_registry.sql).
-# The image path lives inside the template, not here.
-SPECS_STAGE = "@DLT_DB.DEPLOY.SPECS"
-SPEC_TEMPLATE_FILE = "dlt_job.tmpl.yaml"
+# ---------------------------------------------------------------------------
+# 1. Spec template
+#
+# The spec is rendered HERE and inlined into each Task, rather than staged and rendered
+# by Snowflake.
+#
+# WHY, BECAUSE THE OBVIOUS DESIGN IS THE OTHER ONE
+#     Staging the template and letting `SPECIFICATION_TEMPLATE_FILE = ... USING (...)`
+#     render it server-side is tidier on paper: one file, re-uploadable without
+#     regenerating any SQL. That is what this did first, and every Task failed two
+#     seconds after firing with:
+#
+#         Unable to render service spec from given template: SQL compilation error:
+#         Object 'snowflake.snowpark.pypi_shared_repository' does not exist or not
+#         authorized.
+#
+#     Nothing in the spec references PyPI. Snowflake's renderer resolves its own
+#     dependency through that repository, and the Task's role could not reach it.
+#     Granting SNOWFLAKE.PYPI_REPOSITORY_USER did not help; it was already granted to
+#     PUBLIC. The same template renders fine when submitted interactively by
+#     DLT_DEV_ROLE, so it is specific to the Task path.
+#
+#     Rendering locally removes the whole class of problem: there is no server-side
+#     render to fail, no dependency on an object we do not control, and the emitted SQL
+#     states exactly what will run instead of pointing at a file on a stage.
+#
+#     The cost is real and worth naming: changing the image or the container env now
+#     means re-running `make tasks-apply`, not re-uploading one file. That is one
+#     command, and the Tasks are `CREATE OR ALTER`, so it is idempotent.
+#
+# SUBSTITUTION IS A REGEX, NOT JINJA, AND THAT IS SAFE HERE
+#     This module must not grow dependencies: CI runs it with pyyaml alone, no dlt and no
+#     connector. A regex over `{{ name }}` is identical to Jinja for a template
+#     containing nothing but simple placeholders, and tests/test_spec_templates.py
+#     asserts the required-variable set EXACTLY, so no loop or conditional can appear
+#     without that test failing first.
+# ---------------------------------------------------------------------------
+
+# The spec template, read from disk at generation time. Still the single definition of
+# the container: one file, still rendered, just not by Snowflake.
+SPEC_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "spcs" / "dlt_job.tmpl.yaml"
+
+_PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+
+# Where the emitted objects live. Both are in the control plane rather than in a data
+# database, because a Task that loads one source and a Task that loads another are the
+# same kind of thing and belong together. They match the grants in
+# sql/base/02_control_plane.sql: CREATE TASK ON SCHEMA DLT_DB.OPS and CREATE SERVICE ON
+# SCHEMA DLT_DB.DEPLOY.
+TASKS_SCHEMA = "DLT_DB.OPS"
+JOBS_SCHEMA = "DLT_DB.DEPLOY"
+
+
+def render_spec(spec: PipelineSpec, database: str, template: str | None = None) -> str:
+    """Substitute a pipeline's values into the job spec template.
+
+    Raises on any placeholder we cannot fill. A missing one would otherwise render as the
+    literal text `{{ secret }}` inside a YAML file Snowflake accepts, and the container
+    would fail much later looking for a secret by that name.
+    """
+    text = SPEC_TEMPLATE_PATH.read_text() if template is None else template
+
+    # COMMENTS ARE STRIPPED FIRST, BEFORE SUBSTITUTION, AND THE ORDER MATTERS.
+    #
+    # Two reasons, one of them found the hard way. A comment is documentation, not spec,
+    # so it has no business declaring a required variable: the template's own header
+    # explains the placeholder syntax by writing a placeholder, and substituting first
+    # made that prose a variable the registry could never provide. The generator refused
+    # to emit anything with "job spec needs name", naming a placeholder that only ever
+    # existed inside a sentence about placeholders.
+    #
+    # It also keeps the emitted SQL readable, which is the whole point of inlining:
+    # several Tasks each carrying 60 lines of prose is unreadable. Only lines that are
+    # ENTIRELY a comment go. An inline `key: value  # note` would take its value with it,
+    # and YAML has no way to tell us we did that.
+    body = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+
+    values = {
+        "pipeline": spec.name,
+        "database": database,
+        "secret": spec.secret or "",
+        "env_var": spec.env_var or "",
+    }
+
+    missing: list[str] = []
+
+    def replace(match: "re.Match[str]") -> str:
+        key = match.group(1)
+        if not values.get(key):
+            missing.append(key)
+            return match.group(0)
+        return values[key]
+
+    rendered = _PLACEHOLDER.sub(replace, body)
+    if missing:
+        raise RegistryError(
+            f"pipeline '{spec.name}': job spec needs {', '.join(sorted(set(missing)))}, "
+            "which the registry entry does not provide"
+        )
+
+    return rendered.strip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# 2. Emission
+# ---------------------------------------------------------------------------
 
 
 def task_sql(spec: PipelineSpec) -> str:
     if not spec.schedule:
         return f"-- skipped '{spec.name}': no schedule in registry\n"
 
-    job_name = f"dlt_job_{spec.name}"
-    task_name = f"dlt_task_{spec.name}"
+    # Qualified, because the grant is CREATE TASK ON SCHEMA DLT_DB.OPS and nothing
+    # guarantees the applying session has that as its current schema. CI sets
+    # SNOWFLAKE_DATABASE and no SNOWFLAKE_SCHEMA at all, so an unqualified name lands
+    # wherever it happens to.
+    task_name = f"{TASKS_SCHEMA}.dlt_task_{spec.name}"
+
+    # Always PROD here. A Task IS the production schedule; there is no dev Task, and a
+    # generator that could emit a dev target would make that an accident away.
+    database = resolve_database(spec, "PROD")
+
+    # NO `NAME =`, DELIBERATELY, AND THIS IS THE SUBTLE ONE.
+    #
+    # A completed job service is not cleaned up: Snowflake keeps it for 30 days so its
+    # logs and metadata stay readable. So a fixed name works exactly once. The second
+    # fire of a daily Task fails with:
+    #
+    #     Object 'DLT_DB.DEPLOY.DLT_JOB_<PIPELINE>' already exists.
+    #
+    # which looks healthy on the first morning and breaks every morning after. There is
+    # no OR REPLACE on EXECUTE JOB SERVICE.
+    #
+    # Omitting NAME makes Snowflake generate JOB_<query_uuid>, unique per run. An ad-hoc
+    # dev run solves the same problem by dropping the service first, which is fine
+    # interactively but would destroy the previous run's logs every night. Here the
+    # opposite is wanted: 30 days of per-run history.
+    #
+    # COMMENT carries the pipeline name so an auto-named job is still identifiable:
+    #     SHOW SERVICES IN SCHEMA DLT_DB.DEPLOY;   -- the `comment` column
+    #
+    # Clause order in EXECUTE JOB SERVICE is fixed:
+    #   IN COMPUTE POOL -> [NAME|ASYNC|QUERY_WAREHOUSE|COMMENT]
+    #   -> [EXTERNAL_ACCESS_INTEGRATIONS] -> FROM
+    #
+    # Verified against Snowflake by compiling both orders. After the specification:
+    #
+    #     syntax error line 14 at position 4 unexpected 'EXTERNAL_ACCESS_INTEGRATIONS'.
+    #
+    # Before it, the same statement compiles. So this is a SQL compilation error, not a
+    # warning, and it only shows up for pipelines that pass an EAI, which means a pipeline
+    # needing no egress hides the mistake until the first one that does.
+    #
+    # Omitting the clause entirely is the other failure: the container has no egress at
+    # all and every request to the source times out, which reads like the source being
+    # down rather than a missing grant.
+    eai = (
+        f"\n    EXTERNAL_ACCESS_INTEGRATIONS = ({spec.external_access})"
+        if spec.external_access
+        else ""
+    )
+
+    # Rendered here, inlined below. $$-quoting preserves the YAML byte for byte, which
+    # matters because YAML is whitespace sensitive and the spec is indented.
+    rendered = render_spec(spec, database)
+
     return f"""\
 CREATE OR ALTER TASK {task_name}
   WAREHOUSE = {spec.load_warehouse}
@@ -49,22 +245,66 @@ CREATE OR ALTER TASK {task_name}
 AS
   EXECUTE JOB SERVICE
     IN COMPUTE POOL {spec.compute_pool}
-    NAME = {job_name}
-    FROM {SPECS_STAGE}
-    SPECIFICATION_TEMPLATE_FILE = '{SPEC_TEMPLATE_FILE}'
-    USING (pipeline => '"{spec.name}"');
+    COMMENT = '{spec.name}'{eai}
+    FROM SPECIFICATION $$
+{rendered}$$;
 
 -- ALTER TASK {task_name} RESUME;   -- uncomment to start scheduling
 """
 
 
-def main() -> int:
-    registry = load_registry()
-    print("-- Generated from pipelines/registry.yml. One Task per scheduled pipeline.\n")
+def resume_sql(spec: PipelineSpec) -> str:
+    """Emit `ALTER TASK ... RESUME` for one pipeline.
+
+    WHY THIS EXISTS AS A SEPARATE OUTPUT RATHER THAN A LINE IN task_sql.
+    `CREATE OR ALTER TASK` RESETS A TASK TO SUSPENDED. Applying tasks.sql over a running
+    schedule therefore stops it, silently: the DDL succeeds, nothing errors, and the next
+    cron fire simply never happens.
+
+    Interactively that is the right default (see IT EMITS SQL RATHER THAN APPLYING IT
+    above: generating a schedule and starting one are different decisions). But CI
+    re-applies tasks.sql on every registry change, so for CI the default is a trap, and
+    the fix is a second file it applies immediately afterwards.
+
+    Same `spec.schedule` test as task_sql, so the two outputs cannot disagree about which
+    pipelines are Tasks. CI asserts the counts match.
+    """
+    if not spec.schedule:
+        return f"-- skipped '{spec.name}': no schedule in registry\n"
+    return f"ALTER TASK {TASKS_SCHEMA}.dlt_task_{spec.name} RESUME;\n"
+
+
+def main(argv: Sequence[str] = ()) -> int:
+    # argv DEFAULTS TO EMPTY, NOT None, AND THAT IS DELIBERATE.
+    # argparse reads sys.argv when handed None, so a library caller doing a bare main()
+    # would silently inherit whatever flags its own process was started with. Under
+    # pytest that is `-q`, and the generator dies on an unrecognised argument in a test
+    # that never mentioned arguments. Defaulting to () makes main() mean "run with
+    # defaults" everywhere, and __main__ passes the real argv explicitly.
+    parser = argparse.ArgumentParser(
+        prog="generate_tasks",
+        description="Emit Snowflake Task DDL from every package's registries/.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="emit ALTER TASK ... RESUME instead of the CREATE OR ALTER TASK DDL. "
+        "Apply AFTER tasks.sql: CREATE OR ALTER leaves every Task suspended.",
+    )
+    args = parser.parse_args(argv)
+
+    registry = load_all_registries()
+    if args.resume:
+        print("-- Generated from every package's registries/. Apply AFTER tasks.sql.\n")
+        for spec in registry.pipelines:
+            print(resume_sql(spec), end="")
+        return 0
+
+    print("-- Generated from every package's registries/. One Task per scheduled pipeline.\n")
     for spec in registry.pipelines:
         print(task_sql(spec))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

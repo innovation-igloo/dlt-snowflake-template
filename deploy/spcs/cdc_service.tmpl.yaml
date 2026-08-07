@@ -34,7 +34,7 @@ spec:
   containers:
     - name: cdc
       image: /DLT_DB/DEPLOY/IMAGES/dlt-pipeline:latest
-      # Override the image ENTRYPOINT (python -m pipelines.batch.run) with the CDC loop.
+      # Override the image ENTRYPOINT (python -m pipelines.run) with the CDC loop.
       command:
         - python
         - -m

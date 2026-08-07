@@ -12,7 +12,7 @@ export default function Overview() {
         <h2>What we are building</h2>
         <p className="sub">
           A batteries-included Git template repo. Clone it, declare your pipelines in one{' '}
-          <code>registry.yml</code>, fill in a few secrets, and you have working, observable,
+          a <code>registries/*.yml</code> entry, fill in a few secrets, and you have working, observable,
           incrementally-loading pipelines into Snowflake — from SQL databases (CDC/merge), prebuilt SaaS
           verified sources, or REST APIs — all deployable to run inside Snowflake itself.
         </p>
@@ -42,7 +42,7 @@ export default function Overview() {
             <span className="vi">&#10003;</span>
             <span className="txt">
               <b>Registry-driven &amp; multi-pipeline.</b> Define every pipeline once in{' '}
-              <code>registry.yml</code>; one runner and one image run them all on a shared SPCS compute
+              a <code>registries/*.yml</code> file; one runner and one image run them all on a shared SPCS compute
               pool and a Gen2 multi-cluster warehouse.
             </span>
           </li>

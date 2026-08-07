@@ -11,6 +11,7 @@ dist/
 .dlt/secrets.toml
 ~/.dlt/
 *.duckdb
+duck-db/
 
 # CDC local capture checkpoints (pipelines/cdc). Ephemeral position state written
 # by `make cdc-run`; SPCS uses the DLT_DB.OPS.CDC_CHECKPOINTS table instead.
@@ -26,7 +27,13 @@ build/
 .snowflake/
 
 # Local agent onboarding notes (not part of the published template)
+# Author-local notes, deliberately NOT part of the published template.
+# The tracked, genericized agent instructions are AGENTS.md.
 TG-AGENT.md
 
 # Local backlog notes (not part of the published template)
 BACK-LOG.md
+
+# Working record for the weekend-warriors port: the plan, the running notes and the
+# HTML `make plan` renders from them. Author-local, like TG-AGENT.md and BACK-LOG.md.
+.dlt-update-template/

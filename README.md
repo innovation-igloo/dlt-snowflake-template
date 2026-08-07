@@ -1,8 +1,8 @@
 # dlt-snowflake-template
 
-Registry-driven [dlt](https://dlthub.com) → Snowflake template. Define every pipeline once in
-`pipelines/batch/registry.yml`; the runner, SPCS task generator, and observability layer all read from
-that single source of truth.
+Registry-driven [dlt](https://dlthub.com) → Snowflake template. Define every pipeline once in a
+runner package's `registries/*.yml`; the runner, SPCS task generator, and observability layer all
+read from that single source of truth.
 
 **What you get**
 
@@ -32,7 +32,8 @@ cp .dlt/secrets.toml.example .dlt/secrets.toml
 $EDITOR .dlt/secrets.toml
 ```
 
-Review `pipelines/batch/registry.yml` — it already ships with two pipelines (`pg_public`, `github_issues`).
+Review the shipped registries — `pipelines/api_batch/registries/` (`github_issues`, `sample`) and
+`pipelines/db_batch/registries/` (`pg_public`).
 Add or edit pipeline entries there; do **not** hard-code credentials in the registry (use the
 `secret:` prefix to reference a `secrets.toml` path instead).
 
@@ -43,19 +44,19 @@ Non-secret defaults (log level, SQL backend) live in `.dlt/config.toml`.
 List all registered pipelines:
 
 ```bash
-python -m pipelines.batch.run --list
+python -m pipelines.run --list
 ```
 
 Dry-run against DuckDB (no Snowflake credentials needed):
 
 ```bash
-DLT_DESTINATION=duckdb python -m pipelines.batch.run pg_public
+DLT_DESTINATION=duckdb python -m pipelines.run pg_public
 ```
 
 Run a single pipeline to Snowflake:
 
 ```bash
-python -m pipelines.batch.run pg_public
+python -m pipelines.run pg_public
 ```
 
 To load to Snowflake from your laptop **without** filling in `.dlt/secrets.toml`, reuse an
@@ -64,8 +65,8 @@ is mapped to dlt env vars for that run only, so `connections.toml` stays the sin
 of truth:
 
 ```bash
-make run-sf NAME=pg_public                 # uses your default snow connection -> DLT_DEV_DB.DEV_<user>
-make run-sf NAME=pg_public CONN=my-conn SF_DATABASE=DLT_PROD_DB DATASET=RAW
+make run-snowflake NAME=pg_public                 # uses your default snow connection -> DLT_DEV_DB.DEV_<user>
+make run-snowflake NAME=pg_public CONN=my-conn SF_DATABASE=DLT_PROD_DB DATASET=RAW
 # inspect what it would export (eval to load into your own shell):
 eval "$(make snow-env CONN=my-conn)"
 ```
@@ -73,13 +74,13 @@ eval "$(make snow-env CONN=my-conn)"
 Run all pipelines:
 
 ```bash
-python -m pipelines.batch.run --all
+python -m pipelines.run --all
 ```
 
 Override log level for a single run:
 
 ```bash
-LOG_LEVEL=DEBUG python -m pipelines.batch.run github_issues
+LOG_LEVEL=DEBUG python -m pipelines.run github_issues
 ```
 
 ---
@@ -135,7 +136,7 @@ docker push \
 ### Phase 7 — Generate and activate tasks
 
 ```bash
-python -m deploy.tasks.generate_tasks > 07_tasks.sql   # renders SQL from pipelines/batch/registry.yml
+python -m deploy.tasks.generate_tasks > 07_tasks.sql   # renders SQL from every package's registries/
 # Review 07_tasks.sql, then run it in Snowsight.
 ```
 
@@ -166,23 +167,32 @@ make dev-spec-upload          # upload the dev spec templates to @DLT_DB.DEPLOY.
 make dev-pool-status          # wait until DLT_DEV_POOL is ACTIVE/IDLE
 
 # Smoke test — no source secret needed:
-make dev-run NAME=sample      # SPCS -> DLT_DEV_DB.DEV_<snowflake_user>
+make run-spcs NAME=sample      # SPCS -> DLT_DEV_DB.DEV_<snowflake_user>
 
 # Real source — bind its credential from a Snowflake SECRET:
-make dev-run NAME=github_issues \
+make run-spcs NAME=github_issues \
   SECRET=DLT_DB.OPS.GITHUB_ISSUES_TOKEN \
   ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN   # add EAI=<name> for external egress
 ```
 
 How it chains together: for a real source the dev spec binds the Snowflake SECRET into the
-container env var named by `ENVVAR`; `pipelines/batch/run.py` resolves any `secret:<path>` in the
+container env var named by `ENVVAR`; `pipelines/run.py` resolves any `secret:<path>` in the
 registry through `dlt.secrets`, which reads that env var. `DLT_DATASET` (defaulting to
 `DEV_<snowflake_user>` from your connection) sends the load to your isolated schema. Clean
 up when done: `DROP SCHEMA IF EXISTS DLT_DEV_DB.DEV_<user>;`.
 
-> Note: the `CREATE SECRET` SQL and the optional External Access Integration (for external
-> sources) are a follow-up step and are not yet in `sql/dev/`. `make dev-run` prints the
-> exact secret/env-var wiring it expects.
+> The `CREATE SECRET` SQL and the External Access Integration live in
+> `sql/sources/<name>/`, generated per source so nobody inherits an integration pointed at
+> somebody else's API:
+>
+> ```bash
+> make new-source NAME=weather HOST=api.weather.example   # scaffolds SQL + a registry stub
+> make setup-source SOURCE=weather CONFIRM=1              # applies the two DBs, the EAI, the secret
+> ALTER SECRET DLT_DB.OPS.WEATHER_API_KEY SET SECRET_STRING = '<key>';   -- no DDL can do this
+> ```
+>
+> The generator wires five names together across four files. See
+> [sql/sources/README.md](sql/sources/README.md) for what has to agree and why.
 
 
 ---
@@ -223,7 +233,7 @@ Two workflows ship in `.github/workflows/`:
 - **`ci.yml`** — offline checks on every push/PR: lint, import/compile, `run --list`, and the DuckDB smoke + unit tests. No Snowflake connection.
 - **`deploy.yml`** — the repeatable deploy. **Manual only** (run it from the Actions tab / `workflow_dispatch`) so it never fails before Snowflake auth is configured. Gated to the `deploy` GitHub environment, it authenticates with a **GitHub OIDC token** (no stored keys) via the official [`snowflakedb/snowflake-actions`](https://github.com/snowflakedb/snowflake-actions) action, then:
   1. `snow connection test -x`
-  2. `registry_sync --emit-sql --prune` → `snow sql -f` (syncs `registry.yml` into `OPS.PIPELINE_REGISTRY`)
+  2. `registry_sync --emit-sql --prune` → `snow sql -f` (syncs every `registries/*.yml` into `OPS.PIPELINE_REGISTRY`)
   3. uploads `dlt_job.tmpl.yaml` to `@DLT_DB.DEPLOY.SPECS`
   4. `generate_tasks` → `snow sql -f` (creates/updates the per-pipeline Tasks)
 
@@ -238,7 +248,7 @@ Because the sync and task generation emit plain SQL, the whole deploy runs on th
 Preview the sync SQL locally without a connection:
 
 ```bash
-python -m pipelines.batch.registry_sync --emit-sql --prune
+python -m pipelines.registry_sync --emit-sql --prune
 ```
 
 ---
@@ -248,16 +258,23 @@ python -m pipelines.batch.registry_sync --emit-sql --prune
 ```
 .
 ├── pipelines/
-│   ├── common/           # shared by batch + cdc
+│   ├── run.py            # THE entry point: python -m pipelines.run <name>
+│   │                     #   dispatches to the package claiming the pipeline's source
+│   ├── registry_sync.py  # sync ALL packages' registries -> OPS.PIPELINE_REGISTRY
+│   ├── common/           # shared by every runner package + cdc
+│   │   ├── models.py          # registry shape, validation, YAML + table loading
+│   │   │                      #   import-free: no dlt, no connector (CI asserts it)
+│   │   ├── runner.py          # secrets, execution, run recording, selection, CLI
+│   │   ├── registry_store.py  # table-backed registry (control plane)
 │   │   ├── observability.py   # structured logs + OPS._DLT_RUNS collector
 │   │   └── snowflake_session.py  # connect() + in_spcs() (OAuth in SPCS, env vars external)
-│   ├── batch/            # batch dlt ingestion (scheduled / run-to-completion)
-│   │   ├── registry.yml       # single source of truth for batch pipelines
-│   │   ├── run.py             # runner: python -m pipelines.batch.run <name>
-│   │   ├── models.py          # registry loader + validation
-│   │   ├── registry_store.py  # table-backed registry (control plane)
-│   │   ├── registry_sync.py   # sync registry.yml -> OPS.PIPELINE_REGISTRY
-│   │   └── sample_source.py   # zero-dependency in-code source
+│   ├── api_batch/        # REST API + in-code sources (run-to-completion)
+│   │   ├── run.py             # SUPPORTED_SOURCES + build_source, nothing else
+│   │   ├── sample_source.py   # zero-dependency in-code source
+│   │   └── registries/        # github-registry.yml, sample-registry.yml
+│   ├── db_batch/         # relational sources via sql_database (run-to-completion)
+│   │   ├── run.py             # SUPPORTED_SOURCES + build_source, nothing else
+│   │   └── registries/        # postgres-registry.yml
 │   └── cdc/              # CDC + Snowpipe Streaming (continuous; see cdc/README.md)
 │       ├── config/registry.yml   # CDC pipeline registry (CDCSpec)
 │       ├── cdc_config.py      # typed loader; delegates per-source validation
@@ -270,13 +287,15 @@ python -m pipelines.batch.registry_sync --emit-sql --prune
 │           ├── postgres/          # reference (unverified)
 │           ├── sqlserver/         # reference (unverified)
 │           └── generic/           # reference (unverified)
-├── sources/              # optional custom dlt source modules
 ├── sql/                  # base/dev/prod bootstrap DDL
+│   ├── sources/          # PER-SOURCE DDL: two DBs + EAI + secret, one dir per upstream
+│   │                     #   generated by `make new-source`; see sql/sources/README.md
 │   └── cdc/              # CDC setup DDL + object_templates/ (landing/pipe/DT)
 ├── deploy/
-│   ├── spcs/             # Dockerfile, job.yaml, service.yaml, cdc_service.tmpl.yaml
+│   ├── spcs/             # Dockerfile, dlt_job.tmpl.yaml, dlt_dev_job*.tmpl.yaml, cdc_service.tmpl.yaml
 │   └── tasks/            # generate_tasks.py (one CREATE TASK per pipeline)
 ├── tests/                # DuckDB smoke test + config unit tests (no Snowflake needed)
+├── tools/                # new_source.py (scaffold a source), build_plan.py (plan -> HTML)
 ├── docs/development-gameplan/   # this gameplan site
 ├── .dlt/
 │   ├── config.toml       # non-secret defaults (committed)
@@ -285,7 +304,81 @@ python -m pipelines.batch.registry_sync --emit-sql --prune
 └── pyproject.toml
 ```
 
+### Adding a source type
+
+A runner package owns exactly two things: the source types it claims
+(`SUPPORTED_SOURCES`) and how to build them (`build_source`). Everything else comes from
+`pipelines/common/`. To add one:
+
+1. Create `pipelines/<name>/` with `run.py` and `registries/`.
+2. Add its source type(s) to `ALL_SOURCES` in `pipelines/common/models.py`.
+3. Add the package to `REGISTRY_PACKAGES` in the same file.
+
+Nothing else changes. In particular the Dockerfile, the Task DDL and the Makefile keep
+pointing at `pipelines.run`, which is the property that makes this cheap: a Dockerfile
+edit costs an image rebuild and a Task DDL edit costs a re-apply.
+`tests/test_packages.py` fails if a source ends up claimed twice or not at all.
+
+### Adding a source
+
+That is a different thing from adding a source *type*, and it needs no code at all:
+
+```bash
+make new-source NAME=weather HOST=api.weather.example
+```
+
+That writes `sql/sources/weather/` (two databases, an external access integration, an
+API-key secret) and `pipelines/api_batch/registries/weather-registry.yml`, with the five
+names that have to agree already wired together. Then:
+
+```bash
+make setup-source SOURCE=weather CONFIRM=1
+ALTER SECRET DLT_DB.OPS.WEATHER_API_KEY SET SECRET_STRING = '<key>';
+make run-local NAME=weather_example  # DuckDB, no Snowflake
+```
+
+See [sql/sources/README.md](sql/sources/README.md) for what the generator cannot guess.
+
 ---
+
+## What reads this data should know
+
+Two constraints this repo imposes on whatever consumes its output. Both are cheap to design
+around and expensive to discover late.
+
+**dlt creates a `RAW_STAGING` schema alongside `RAW`.** Merge and replace dispositions load
+through it, so it appears in the destination database whether or not you asked for it. A
+downstream project must therefore **not** name a layer `STAGING` — the collision is silent until
+two tools disagree about who owns a schema. Use `PREP`, `INTERMEDIATE` or similar.
+
+**`_dlt_load_id` is an epoch float, not a timestamp.** It is on every loaded row, which makes it
+the cheapest freshness signal available — no join against `OPS._DLT_LOADS` required:
+
+```sql
+SELECT MAX(TO_TIMESTAMP_TZ(_dlt_load_id::FLOAT::NUMBER)) AS last_loaded_at
+FROM DLT_PROD_DB.RAW_GITHUB.ISSUES;
+```
+
+Comparing `_dlt_load_id` as a string sorts correctly today and breaks whenever the integer part
+changes width, so cast it.
+
+## Runbooks
+
+Three runbooks, split by where the work actually runs. The split matches the three run targets
+one-to-one, so if you know which of the three you are doing, you know which file to open.
+
+| Runbook | Runner | Targets |
+|---|---|---|
+| [MAKE-COMMANDS.md](MAKE-COMMANDS.md) | your laptop | `run-local`, `run-snowflake` |
+| [MAKE-COMMANDS-SPCS.md](MAKE-COMMANDS-SPCS.md) | a Snowflake container, by hand | `run-spcs` |
+| [MAKE-COMMANDS-PROD.md](MAKE-COMMANDS-PROD.md) | a scheduled Snowflake Task | `deploy`, `tasks-resume` |
+
+Each covers selection flags, how to verify a load, and a symptom/cause/fix table for that runner.
+`make help` lists every target.
+
+[AGENTS.md](AGENTS.md) is the equivalent for an AI coding agent: the layout, the constraints that
+are load-bearing rather than stylistic, and how to verify a change in this repo. Worth reading
+before a large refactor whether or not an agent is involved.
 
 ## Further reading
 

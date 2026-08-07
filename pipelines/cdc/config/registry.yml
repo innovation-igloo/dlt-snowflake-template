@@ -2,7 +2,8 @@
 # CDC pipeline in this repo. The CDC runner (pipelines/cdc/run_cdc.py) and the SPCS
 # service both read this file (loaded + validated by pipelines/cdc/cdc_config.py).
 #
-# This is the streaming peer to pipelines/registry.yml (the batch dlt registry).
+# This is the streaming peer to the batch dlt registries, which live per package under
+# pipelines/<package>/registries/*.yml (api_batch, db_batch).
 # Add a CDC pipeline by appending an entry under `pipelines:`. Anything under
 # `defaults` is merged into every pipeline (per top-level block) unless overridden.
 #

@@ -4,7 +4,7 @@ import DataTable from '../components/DataTable';
 import CodeBlock from '../components/CodeBlock';
 import Note from '../components/Note';
 
-const REGISTRY_YML = `<span class="cmt"># pipelines/batch/registry.yml — one entry per pipeline</span>
+const REGISTRY_YML = `<span class="cmt"># pipelines/api_batch/registries/*.yml — one entry per pipeline</span>
 defaults:
   destination: snowflake
   load_warehouse: DLT_WH        <span class="cmt"># shared Gen2 multi-cluster WH</span>
@@ -20,8 +20,8 @@ pipelines:
       backend: connectorx`;
 
 const RUNNER = `<span class="cmt"># one image, any pipeline — the name is just an argument</span>
-python -m pipelines.batch.run pg_public
-python -m pipelines.batch.run --group batch_hourly   <span class="cmt"># several pipelines, one job</span>`;
+python -m pipelines.run pg_public
+python -m pipelines.run --group batch_hourly   <span class="cmt"># several pipelines, one job</span>`;
 
 const WAREHOUSE_SQL = `<span class="kw">CREATE WAREHOUSE</span> DLT_WH
   WAREHOUSE_SIZE = XSMALL
@@ -31,18 +31,28 @@ const WAREHOUSE_SQL = `<span class="kw">CREATE WAREHOUSE</span> DLT_WH
   SCALING_POLICY = <span class="str">'STANDARD'</span>
   AUTO_SUSPEND = 60 AUTO_RESUME = <span class="kw">TRUE</span>;`;
 
-const TASK_SQL = `<span class="cmt">-- one Task per pipeline, generated from registry.yml</span>
+const TASK_SQL = `<span class="cmt">-- one Task per scheduled pipeline, generated from every registries/*.yml</span>
 <span class="kw">CREATE OR ALTER TASK</span> dlt_task_pg_public
   WAREHOUSE = DLT_WH
   SCHEDULE = <span class="str">'USING CRON 0 * * * * UTC'</span>
 <span class="kw">AS</span>
-  <span class="kw">EXECUTE JOB SERVICE</span> <span class="kw">IN COMPUTE POOL</span> DLT_POOL
-    NAME = dlt_job_pg_public
-    <span class="kw">FROM</span> @DLT_DB.DEPLOY.SPECS
-    SPECIFICATION_TEMPLATE_FILE = <span class="str">'dlt_job.tmpl.yaml'</span>
-    <span class="kw">USING</span> (pipeline => <span class="str">'pg_public'</span>);   <span class="cmt">-- name only; config read from the table</span>`;
+  <span class="kw">EXECUTE JOB SERVICE</span>
+    <span class="kw">IN COMPUTE POOL</span> DLT_POOL
+    COMMENT = <span class="str">'pg_public'</span>          <span class="cmt">-- no NAME: an unnamed job is retained 30 days, a fixed one collides</span>
+    EXTERNAL_ACCESS_INTEGRATIONS = (PG_PUBLIC_EAI)   <span class="cmt">-- MUST precede FROM</span>
+    <span class="kw">FROM SPECIFICATION</span> $$              <span class="cmt">-- rendered locally by generate_tasks.py, inlined here</span>
+spec:
+  containers:
+    - name: dlt
+      image: /DLT_DB/DEPLOY/IMAGES/dlt-pipeline:latest
+      args: [<span class="str">"pg_public"</span>]        <span class="cmt">-- the name is the only input</span>
+      env:
+        DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE: DLT_PROD_DB
+        SNOWFLAKE_DATABASE: DLT_DB                <span class="cmt">-- where the registry table lives</span>
+        DLT_REGISTRY_SOURCE: auto
+$$;   <span class="cmt">-- name only; config read from the table</span>`;
 
-const REGISTRY_TABLE_SQL = `<span class="cmt">-- runtime source of truth (authored in registry.yml, synced here)</span>
+const REGISTRY_TABLE_SQL = `<span class="cmt">-- runtime source of truth (authored in registries/*.yml, synced here)</span>
 <span class="kw">CREATE TABLE IF NOT EXISTS</span> DLT_DB.OPS.PIPELINE_REGISTRY (
   name              <span class="kw">STRING</span> <span class="kw">PRIMARY KEY</span>,
   source            <span class="kw">STRING</span>,          <span class="cmt">-- sql_database | rest_api | ...</span>
@@ -67,16 +77,26 @@ spec:
         DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE: DLT_PROD_DB
         DESTINATION__SNOWFLAKE__CREDENTIALS__WAREHOUSE: DLT_WH`;
 
-const TASK_TEMPLATE_SQL = `<span class="cmt">-- one Task per pipeline — spec lives on a stage, name passed via USING</span>
+const TASK_TEMPLATE_SQL = `<span class="cmt">-- one Task per scheduled pipeline — spec rendered locally and inlined</span>
 <span class="kw">CREATE OR ALTER TASK</span> dlt_task_pg_public
   WAREHOUSE = DLT_WH
   SCHEDULE = <span class="str">'USING CRON 0 * * * * UTC'</span>
 <span class="kw">AS</span>
-  <span class="kw">EXECUTE JOB SERVICE</span> <span class="kw">IN COMPUTE POOL</span> DLT_POOL
-    NAME = dlt_job_pg_public
-    <span class="kw">FROM</span> @DLT_DB.DEPLOY.SPECS
-    SPECIFICATION_TEMPLATE_FILE = <span class="str">'dlt_job.tmpl.yaml'</span>
-    <span class="kw">USING</span> (pipeline => <span class="str">'pg_public'</span>);`;
+  <span class="kw">EXECUTE JOB SERVICE</span>
+    <span class="kw">IN COMPUTE POOL</span> DLT_POOL
+    COMMENT = <span class="str">'pg_public'</span>          <span class="cmt">-- no NAME: an unnamed job is retained 30 days, a fixed one collides</span>
+    EXTERNAL_ACCESS_INTEGRATIONS = (PG_PUBLIC_EAI)   <span class="cmt">-- MUST precede FROM</span>
+    <span class="kw">FROM SPECIFICATION</span> $$              <span class="cmt">-- rendered locally by generate_tasks.py, inlined here</span>
+spec:
+  containers:
+    - name: dlt
+      image: /DLT_DB/DEPLOY/IMAGES/dlt-pipeline:latest
+      args: [<span class="str">"pg_public"</span>]        <span class="cmt">-- the name is the only input</span>
+      env:
+        DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE: DLT_PROD_DB
+        SNOWFLAKE_DATABASE: DLT_DB                <span class="cmt">-- where the registry table lives</span>
+        DLT_REGISTRY_SOURCE: auto
+$$;`;
 
 const RUNTIME_READ = `<span class="cmt"># inside the container: name comes from args, config from the table</span>
 name = sys.argv[1]                       <span class="cmt"># "pg_public"</span>
@@ -110,7 +130,7 @@ export default function Scaling() {
                 <>
                   <Flow
                     nodes={[
-                      { icon: '📋', title: 'registry.yml', sub: 'N pipeline configs', variant: 'src' },
+                      { icon: '📋', title: 'registries/*.yml', sub: 'N pipeline configs', variant: 'src' },
                       { icon: '⚙️', title: 'Compute pool', sub: 'runs the dlt container' },
                       { icon: '❄️', title: 'Multi-cluster WH', sub: 'runs COPY INTO / MERGE', variant: 'dest' },
                     ]}
@@ -180,7 +200,7 @@ export default function Scaling() {
                       [
                         'Grouped job',
                         <>
-                          One job runs several pipelines (<code>run.py --group G</code>)
+                          One job runs several pipelines (<code>pipelines.run --group G</code>)
                         </>,
                         'Many tiny pipelines — amortize the 5-minute-per-job minimum into one run',
                       ],
@@ -230,11 +250,11 @@ export default function Scaling() {
               content: (
                 <>
                   <p>
-                    Pipelines are declared in one <code>registry.yml</code>. A generic runner builds the
+                    Pipelines are declared in <code>registries/*.yml</code>, one file per source system. A generic runner builds the
                     dlt source from each entry&apos;s <code>source</code> + <code>config</code> — one
                     container image, N configs — and a generator emits one Task per pipeline.
                   </p>
-                  <CodeBlock label="pipelines/batch/registry.yml" html={REGISTRY_YML} />
+                  <CodeBlock label="pipelines/api_batch/registries/*.yml" html={REGISTRY_YML} />
                   <CodeBlock label="run any pipeline by name" html={RUNNER} />
                   <CodeBlock label="deploy/tasks — one Task per pipeline" html={TASK_SQL} />
                   <Note variant="tip">
@@ -251,7 +271,7 @@ export default function Scaling() {
               content: (
                 <>
                   <p>
-                    Baking <code>registry.yml</code> into the image means a config change forces an image
+                    Baking the registry into the image means a config change forces an image
                     rebuild. The fix is a <b>control-plane / data-plane split</b>: keep config in Snowflake
                     and let the container read it at run time. The image becomes pure code + deps — rebuilt
                     only when <code>run.py</code> or dependencies change, <b>not</b> when you add a pipeline.
@@ -271,7 +291,7 @@ export default function Scaling() {
                   />
                   <h3>1 — Registry as a table</h3>
                   <p>
-                    <code>registry.yml</code> stays the <b>authoring</b> format; a small sync step writes it
+                    <code>registries/*.yml</code> stay the <b>authoring</b> format; a small sync step writes it
                     into <code>OPS.PIPELINE_REGISTRY</code>, the <b>runtime</b> source of truth (queryable,
                     RBAC&apos;d, with Time Travel history).
                   </p>
@@ -304,12 +324,28 @@ export default function Scaling() {
                     at the cost of reimplementing scheduling.
                   </Note>
                   <Note variant="tip">
-                    This is what the template ships today: <code>registry_sync.py</code> pushes{' '}
-                    <code>registry.yml</code> into <code>OPS.PIPELINE_REGISTRY</code>,{' '}
-                    <code>dlt_job.tmpl.yaml</code> lives on <code>@DLT_DB.DEPLOY.SPECS</code>, and{' '}
-                    <code>generate_tasks.py</code> emits the templated <code>USING</code> Task above. The
-                    image carries code + deps only; adding a pipeline is a table sync plus one{' '}
-                    <code>CREATE TASK</code>, never a rebuild.
+                    This is what the template ships today: <code>registry_sync.py</code> pushes
+                    every <code>registries/*.yml</code> into <code>OPS.PIPELINE_REGISTRY</code>, and{' '}
+                    <code>generate_tasks.py</code> renders <code>dlt_job.tmpl.yaml</code>{' '}
+                    <b>locally</b> and inlines it into each Task with{' '}
+                    <code>FROM SPECIFICATION $$..$$</code>. The image carries code and deps only;
+                    adding a pipeline is a table sync plus one <code>CREATE OR ALTER TASK</code>,
+                    never a rebuild.
+                  </Note>
+                  <Note variant="warn">
+                    <b>Server-side spec rendering was tried and abandoned.</b> Pointing a Task at{' '}
+                    <code>@DLT_DB.DEPLOY.SPECS</code> with{' '}
+                    <code>SPECIFICATION_TEMPLATE_FILE</code> failed a couple of seconds after every
+                    Task fired, with{' '}
+                    <code>
+                      Unable to render service spec ... Object
+                      'snowflake.snowpark.pypi_shared_repository' does not exist or not authorized
+                    </code>
+                    . Snowflake's renderer resolves a dependency you do not control. Rendering
+                    locally removes the whole class of problem and makes the emitted SQL state
+                    exactly what will run — the cost is that changing the image or the container env
+                    means re-running <code>make tasks-apply</code>. The <i>dev</i> job templates are
+                    still staged, which is what <code>make dev-spec-upload</code> is for.
                   </Note>
                 </>
               ),

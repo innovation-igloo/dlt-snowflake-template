@@ -61,7 +61,7 @@ export default function VerifiedAuth() {
           The template's registry uses a <span className="pill">secret:</span> prefix to point
           config values at a secrets path (e.g.{' '}
           <code>secret:sources.salesforce.user_name</code>); the runner resolves it via{' '}
-          <code>dlt.secrets</code>. Never inline credentials in <code>registry.yml</code>.
+          <code>dlt.secrets</code>. Never inline credentials in a registry file.
         </p>
 
         <Note variant="tip">

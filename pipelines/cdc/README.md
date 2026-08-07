@@ -12,9 +12,9 @@ observability, but its own registry and execution model.
 
 ## How it fits the template
 
-| | Batch (`pipelines/batch/run.py`) | CDC (`pipelines/cdc/run_cdc.py`) |
+| | Batch (`pipelines/run.py`) | CDC (`pipelines/cdc/run_cdc.py`) |
 |---|---|---|
-| Config | `pipelines/batch/registry.yml` (`PipelineSpec`) | `pipelines/cdc/config/registry.yml` (`CDCSpec`) |
+| Config | each package's `registries/*.yml` (`PipelineSpec`) | `pipelines/cdc/config/registry.yml` (`CDCSpec`) |
 | Write path | dlt Snowflake destination | Snowpipe Streaming SDK -> landing table |
 | Execution | SPCS **job** fired by a cron **Task** | long-running SPCS **service** |
 | Auth | ambient OAuth session token | RSA **key-pair** (SDK requirement) |

@@ -5,14 +5,11 @@ required (pulled in via cdc_config). Mirrors tests/test_registry_config.py in st
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
 _ROOT = Path(__file__).parent.parent.resolve()
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
 
 pytest.importorskip("yaml")
 

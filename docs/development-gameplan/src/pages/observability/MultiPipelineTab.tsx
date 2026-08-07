@@ -53,7 +53,7 @@ export default function MultiPipelineTab() {
     <>
       <p>
         With the registry, N pipelines run from one image on a shared pool and warehouse. Observability
-        has to span all of them <b>automatically</b> — adding a pipeline to <code>registry.yml</code>{' '}
+        has to span all of them <b>automatically</b> — adding a pipeline to a registry file{' '}
         should not require touching a dashboard. Some of that is free; some needs a deliberate pattern.
       </p>
 
@@ -116,7 +116,7 @@ export default function MultiPipelineTab() {
       <Note variant="tip">
         <b>Keep it dynamic.</b> Both patterns key off the registry <code>name</code>: a control table
         written per run and logs tagged with the pipeline. Once wired, adding a pipeline to{' '}
-        <code>registry.yml</code> needs <b>zero</b> observability changes — it just shows up in the
+        a registry file needs <b>zero</b> observability changes — it just shows up in the
         fleet queries. Optionally register a <code>TRACKING_MODULES</code> hook so the export fires
         uniformly regardless of which pipeline ran.
       </Note>

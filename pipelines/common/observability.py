@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pipelines.batch.models import PipelineSpec
+    from pipelines.common.models import PipelineSpec
 
 _LOG_CONFIGURED: bool = False
 
@@ -65,7 +65,7 @@ def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
         handler.addFilter(_PipelineDefaultFilter())
 
         try:
-            from snowflake.telemetry.logs import SnowflakeLogFormatter  # type: ignore[import]
+            from snowflake.telemetry.logs import SnowflakeLogFormatter  # type: ignore[import]  # noqa: PLC0415 — optional package, present only inside SPCS
 
             formatter: logging.Formatter = SnowflakeLogFormatter()
         except Exception:  # noqa: BLE001 — package absent in local dev
@@ -79,6 +79,28 @@ def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
     return logging.LoggerAdapter(base, {"pipeline": pipeline_name})
 
 
+# Explicit column hints for _DLT_RUNS. Inference gets two of these wrong, and both
+# failures are silent.
+#
+#   row_counts  is a dict keyed by TABLE NAME. Left to inference, dlt normalizes it into
+#               a child table with one column per table name, which grows without bound
+#               as pipelines are added. Typed `json` it lands as a single VARIANT.
+#
+#   error       and the other nullable columns matter for a subtler reason: A COLUMN THAT
+#               RECEIVES NO DATA DURING A LOAD IS NOT CREATED AT ALL. So `error`, the
+#               column you query to find failures, does not exist until the first failure
+#               creates it. Every dashboard built on a healthy account then breaks the
+#               moment it is pointed at a fresh one, and the query that would tell you
+#               what went wrong is the one that errors.
+_RUN_COLUMNS: dict[str, Any] = {
+    "row_counts": {"data_type": "json"},
+    "error": {"data_type": "text"},
+    "load_id": {"data_type": "text"},
+    "resources": {"data_type": "text"},
+    "params": {"data_type": "json"},
+}
+
+
 def record_run(
     spec: PipelineSpec,
     *,
@@ -86,11 +108,18 @@ def record_run(
     load_id: str | None,
     row_counts: dict[str, Any] | None,
     error: str | None = None,
+    resources: list[str] | None = None,
+    params: dict[str, Any] | None = None,
 ) -> None:
-    """Append one run-metadata row to DLT_DB.OPS._DLT_RUNS.
+    """Append one run-metadata row to <destination database>.OPS._DLT_RUNS.
+
+    *resources* and *params* record how the run was narrowed. A partial run that reports
+    itself as a whole-pipeline run makes the run history lie, which is worse than not
+    recording it at all.
 
     This function is *best-effort*: any exception is caught and logged as a
-    warning so a telemetry failure never blocks the actual data load.
+    warning so a telemetry failure never blocks the actual data load. Telemetry that can
+    break a data load is worse than no telemetry.
     """
     _log = logging.getLogger("dlt_pipeline")
 
@@ -111,6 +140,11 @@ def record_run(
             "status": status,
             "row_counts": row_counts,
             "error": error,
+            # Stored as a joined string rather than a list so it stays a flat column;
+            # a list would normalize into a child table for a value that is only ever
+            # read alongside its run.
+            "resources": ",".join(resources) if resources else None,
+            "params": params,
             "finished_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -118,6 +152,7 @@ def record_run(
             [record],
             table_name="_dlt_runs",
             write_disposition="append",
+            columns=_RUN_COLUMNS,
         )
 
     except Exception as exc:  # noqa: BLE001

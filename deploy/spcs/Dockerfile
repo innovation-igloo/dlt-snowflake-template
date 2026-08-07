@@ -44,4 +44,4 @@ RUN uv pip install --system --no-cache ".[postgres,mssql,mysql,cdc]"
 
 COPY .dlt/config.toml ./.dlt/config.toml
 
-ENTRYPOINT ["python", "-m", "pipelines.batch.run"]
+ENTRYPOINT ["python", "-m", "pipelines.run"]

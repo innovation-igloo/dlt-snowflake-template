@@ -125,7 +125,7 @@ export default function Architecture() {
           laptop, CI) use key-pair auth instead.
         </p>
         <p>
-          Pipelines are declared in a <code>registry.yml</code> and run by name from one image; a shared
+          Pipelines are declared in <code>pipelines/&lt;pkg&gt;/registries/*.yml</code> and run by name from one image; a shared
           SPCS <b>compute pool</b> hosts the containers and a shared <b>Gen2 multi-cluster warehouse</b>{' '}
           runs the loads, with one Task per pipeline. See <b>Scaling &amp; Multi-pipeline</b> for how that
           fans out.

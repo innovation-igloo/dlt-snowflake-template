@@ -23,6 +23,7 @@ export const navGroups: NavGroup[] = [
       { path: '/overview', label: 'Overview' },
       { path: '/architecture', label: 'Architecture' },
       { path: '/repo', label: 'Repo Structure' },
+      { path: '/new-source', label: 'Adding a Source' },
       { path: '/auth', label: 'Auth & Secrets' },
       { path: '/setup', label: 'Setup Plan' },
     ],
@@ -66,6 +67,7 @@ export const navGroups: NavGroup[] = [
   {
     label: 'Ops',
     items: [
+      { path: '/running', label: 'Running & Selection' },
       { path: '/observability', label: 'Observability' },
       { path: '/deploy', label: 'Snowflake & Deploy' },
       { path: '/cost', label: 'Compute & Credits' },

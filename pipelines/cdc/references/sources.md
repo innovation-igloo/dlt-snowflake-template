@@ -53,7 +53,7 @@ Each source is a self-contained package under `pipelines/cdc/sources/`:
 
 1. Create `pipelines/cdc/sources/<name>/` with:
    - `adapter.py` — a class implementing `open / reset / poll / checkpoint / close`
-     (see `sources/base.py` and `sources/mysql/adapter.py`).
+     (see `pipelines/cdc/sources/base.py` and `pipelines/cdc/sources/mysql/adapter.py`).
    - `config.py` — `TYPE`, `SUPPORTED`, `REQUIRED_KEYS`, and a `validate(source, pipeline)`
      function (dependency-free, so config loads without the driver installed).
    - `README.md` — the source-specific prerequisites.

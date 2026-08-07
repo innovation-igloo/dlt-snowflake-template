@@ -5,10 +5,10 @@ Reads ~/.snowflake/connections.toml (honoring $SNOWFLAKE_HOME) and prints shell
 same connection the `snow` CLI uses -- no `.dlt/secrets.toml` and no second copy
 of the credential on disk.
 
-Usage (see the Makefile `snow-env` / `run-sf` targets):
+Usage (see the Makefile `snow-env` / `run-snowflake` targets):
 
     eval "$(uv run python -m deploy.snow_env innovation-igloo)"
-    DLT_DESTINATION=snowflake python -m pipelines.batch.run pg_public
+    DLT_DESTINATION=snowflake python -m pipelines.run pg_public
 
 Emits, for whatever keys the connection defines:
   * dlt destination : DESTINATION__SNOWFLAKE__CREDENTIALS__{HOST,USERNAME,ROLE,
@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"# snow_env warning: {w}", file=sys.stderr)
 
     # Emit a per-developer dev schema derived from the Snowflake user, e.g.
-    # user "TGORDONJR" -> DLT_DEV_DATASET=DEV_TGORDONJR. run-sf / dev-run use
+    # user "TGORDONJR" -> DLT_DEV_DATASET=DEV_TGORDONJR. run-snowflake / run-spcs use
     # this when DATASET is not set explicitly, so the sandbox is tied to the
     # developer's Snowflake identity rather than their OS login.
     user = conn.get("user")
