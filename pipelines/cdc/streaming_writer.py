@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timezone
 from typing import Iterable
 
 
@@ -115,7 +116,6 @@ def _to_epoch(v) -> float | None:
     """Parse an ISO 'YYYY-MM-DD HH:MM:SS[.ffffff]' (UTC) string to epoch seconds."""
     if not v:
         return None
-    from datetime import datetime, timezone
     try:
         return datetime.fromisoformat(str(v)).replace(tzinfo=timezone.utc).timestamp()
     except ValueError:

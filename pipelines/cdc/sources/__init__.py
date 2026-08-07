@@ -55,7 +55,7 @@ def is_known(source_type: str) -> bool:
     return source_type in _SOURCES
 
 
-def _config_module(source_type: str):  # noqa: ANN202
+def _config_module(source_type: str):
     return importlib.import_module(_SOURCES[source_type][2])
 
 

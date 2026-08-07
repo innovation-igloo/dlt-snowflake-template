@@ -45,8 +45,13 @@ class PostgresWALAdapter(CDCAdapter):
         self._cur = self._conn.cursor()
         try:
             self._cur.create_replication_slot(self.slot, output_plugin="wal2json")
-        except Exception:
-            pass  # slot may already exist
+        except Exception:  # noqa: BLE001 — see note; broader than it should be
+            # SUSPECT: this swallows connection and permission errors as well as the
+            # intended "slot already exists", so a genuinely broken connection looks
+            # like a successful open. Narrowing it is a CDC behaviour change and this
+            # adapter is a reference model (SUPPORTED = False), so it is left as-is and
+            # flagged rather than quietly blessed.
+            pass
         self._save({"created": True})
 
     def open(self) -> None:

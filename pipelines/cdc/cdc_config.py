@@ -1,6 +1,6 @@
 """Typed model and loader for pipelines/cdc/config/registry.yml.
 
-Peer to pipelines/models.py, but for the CDC + Snowpipe Streaming subsystem. The
+Peer to pipelines/common/models.py, but for the CDC + Snowpipe Streaming subsystem. The
 CDC execution model (a long-lived streaming loop) and config shape (nested
 source / snowflake / streaming / dynamic_table blocks) differ enough from the
 batch PipelineSpec that they get their own registry rather than being forced
