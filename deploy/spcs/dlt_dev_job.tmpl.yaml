@@ -5,7 +5,7 @@
 # Snowflake SECRET object (no local .dlt/secrets.toml required).
 #
 # Uploaded to @DLT_DB.DEPLOY.SPECS (see sql/base/03_registry.sql) and launched
-# ad-hoc (see Makefile `dev-run`):
+# ad-hoc (see Makefile `run-spcs`):
 #
 #   EXECUTE JOB SERVICE
 #     IN COMPUTE POOL DLT_DEV_POOL

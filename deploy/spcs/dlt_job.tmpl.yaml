@@ -1,22 +1,41 @@
-# SPCS job spec template for a single dlt pipeline run.
+# SPCS job spec template for a single dlt pipeline run (production, scheduled).
 #
-# Uploaded to @DLT_DB.DEPLOY.SPECS (see sql/base/03_registry.sql) and
-# referenced by the generated Tasks:
+# RENDERED LOCALLY AND INLINED INTO EACH TASK, not staged and rendered by Snowflake.
+# deploy/tasks/generate_tasks.py reads this file, substitutes the placeholders, and emits
+# the result inside the Task DDL:
 #
 #   EXECUTE JOB SERVICE
 #     IN COMPUTE POOL DLT_POOL
-#     NAME = dlt_job_<pipeline>
-#     FROM @DLT_DB.DEPLOY.SPECS
-#       SPECIFICATION_TEMPLATE_FILE = 'dlt_job.tmpl.yaml'
-#       USING (pipeline => '<pipeline>');
+#     COMMENT = '<pipeline>'
+#     EXTERNAL_ACCESS_INTEGRATIONS = (<eai>)
+#     FROM SPECIFICATION $$ ...this file, rendered... $$;
 #
-# The `{{ pipeline }}` placeholder is substituted from the USING clause, so one
-# template + one image drives every pipeline. Adding a pipeline needs no rebuild
-# and no new spec file: INSERT a row (registry_sync) and generate its Task.
+# See section 1 of generate_tasks.py for why server-side rendering was abandoned. Short
+# version: every Task failed two seconds after firing with
+# "Object 'snowflake.snowpark.pypi_shared_repository' does not exist or not authorized",
+# because Snowflake's spec renderer resolves its own dependency through a repository the
+# Task's role cannot reach.
+#
+# The cost of inlining, stated plainly: changing this file or the image now needs
+# `make tasks-apply`, not a re-upload to the stage. That is one idempotent command.
+#
+# PLACEHOLDERS. All four are required, and generate_tasks.py raises if the registry entry
+# cannot fill one. A missing placeholder would otherwise render as the literal text
+# `{{ secret }}` inside YAML that Snowflake happily accepts, and the container would fail
+# much later looking for a secret by that name.
+#
+#   pipeline   the registry name, passed as the container's only argument
+#   database   resolved from the registry's `database` stem: SALES -> SALES_PROD_DB
+#   secret     fully-qualified Snowflake SECRET holding the source credential
+#   env_var    the dlt env var that secret binds to
+#
+# Keep every placeholder a SIMPLE `{{ name }}`. Substitution is a regex, not Jinja, so a
+# loop or a conditional would silently not work. tests/test_spec_templates.py asserts the
+# required-variable set exactly, so an added placeholder fails there first.
 #
 # The container reads its full spec from DLT_DB.OPS.PIPELINE_REGISTRY at runtime
-# (DLT_REGISTRY_SOURCE=auto -> table, because the OAuth session token is mounted
-# in SPCS). Snowflake auth uses that ambient token; no secrets are baked in.
+# (DLT_REGISTRY_SOURCE=auto -> table, because the OAuth session token is mounted in
+# SPCS). Snowflake auth uses that ambient token; no Snowflake credential is baked in.
 spec:
   containers:
     - name: dlt
@@ -25,10 +44,17 @@ spec:
         - {{ pipeline }}
       env:
         DESTINATION__SNOWFLAKE__CREDENTIALS__AUTHENTICATOR: oauth
-        DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE: DLT_PROD_DB
+        DESTINATION__SNOWFLAKE__CREDENTIALS__DATABASE: {{ database }}
         DESTINATION__SNOWFLAKE__CREDENTIALS__WAREHOUSE: DLT_WH
         # registry_store reads the control-plane registry with these connector vars.
         SNOWFLAKE_WAREHOUSE: DLT_WH
         SNOWFLAKE_DATABASE: DLT_DB
         DLT_REGISTRY_SOURCE: auto
         LOG_LEVEL: INFO
+      secrets:
+        # The source credential, bound from a Snowflake SECRET into the dlt env var that
+        # `secret:<dotted.path>` in the registry config resolves through. Without this
+        # block a scheduled run raises KeyError from dlt.secrets at 09:00 UTC.
+        - snowflakeSecret: {{ secret }}
+          secretKeyRef: secret_string
+          envVarName: {{ env_var }}

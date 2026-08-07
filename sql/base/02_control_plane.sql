@@ -55,10 +55,24 @@ GRANT READ  ON IMAGE REPOSITORY DLT_DB.DEPLOY.IMAGES TO ROLE DLT_LOADER_ROLE;
 GRANT READ  ON IMAGE REPOSITORY DLT_DB.DEPLOY.IMAGES TO ROLE DLT_DEV_ROLE;
 GRANT WRITE ON IMAGE REPOSITORY DLT_DB.DEPLOY.IMAGES TO ROLE DLT_LOADER_ROLE;
 
--- EXECUTE JOB SERVICE creates a job-service object in DEPLOY. Both prod Tasks
--- and dev ad-hoc runs create their job services here.
+-- EXECUTE JOB SERVICE creates a job-service object, and WHICH SCHEMA it lands in
+-- depends on whether the statement names it. The two paths differ, so both need a
+-- grant:
+--
+--   Dev (make run-spcs) names it explicitly -- NAME = DLT_DB.DEPLOY.dlt_dev_<pipeline>
+--   -- so it is created in DEPLOY.
+--
+--   Prod (a Task) sets no NAME on purpose. A completed job service is retained for
+--   30 days and there is no OR REPLACE, so a fixed name would succeed exactly once
+--   and then collide every night for a month. An UNNAMED job service is created in
+--   THE SCHEMA OF THE TASK THAT SUBMITTED IT, which is OPS, not DEPLOY.
+--
+-- Without the OPS grant every scheduled Task fails on its first fire with
+-- "Insufficient privileges to operate on schema 'OPS'", which reads like a Task
+-- problem rather than a service-creation one. See deploy/tasks/generate_tasks.py.
 GRANT CREATE SERVICE ON SCHEMA DLT_DB.DEPLOY TO ROLE DLT_LOADER_ROLE;
 GRANT CREATE SERVICE ON SCHEMA DLT_DB.DEPLOY TO ROLE DLT_DEV_ROLE;
+GRANT CREATE SERVICE ON SCHEMA DLT_DB.OPS    TO ROLE DLT_LOADER_ROLE;
 
 -- Prod scheduling: the deploy role creates Tasks in OPS (SYSADMIN owns the
 -- schema, so it can grant CREATE TASK).
