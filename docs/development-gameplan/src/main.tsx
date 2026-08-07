@@ -6,6 +6,8 @@ import About from './pages/About';
 import Overview from './pages/Overview';
 import Architecture from './pages/Architecture';
 import RepoStructure from './pages/RepoStructure';
+import NewSource from './pages/NewSource';
+import Running from './pages/Running';
 import Auth from './pages/Auth';
 import Setup from './pages/Setup';
 import Backends from './pages/sql/Backends';
@@ -48,6 +50,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="overview" element={<Overview />} />
           <Route path="architecture" element={<Architecture />} />
           <Route path="repo" element={<RepoStructure />} />
+          <Route path="new-source" element={<NewSource />} />
+          <Route path="running" element={<Running />} />
           <Route path="auth" element={<Auth />} />
           <Route path="setup" element={<Setup />} />
           <Route path="backends" element={<Backends />} />

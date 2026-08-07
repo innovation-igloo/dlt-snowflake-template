@@ -67,7 +67,7 @@ export default function Incremental() {
                     ]}
                   />
                   <CodeBlock
-                    label="pipelines/sql_cdc_pipeline.py (core)"
+                    label="dlt init sql_database output — sql_database_pipeline.py (core)"
                     html={CURSOR_CODE}
                   />
                   <Note variant="tip">

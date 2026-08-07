@@ -23,9 +23,9 @@ jobs:
       - uses: snowflakedb/snowflake-actions@v3
         with: { use-oidc: true }
       - run: snow connection test -x
-      <span class="cmt"># sync registry.yml -&gt; table via emitted SQL (no connector creds)</span>
+      <span class="cmt"># sync every registries/*.yml -&gt; table via emitted SQL (no connector creds)</span>
       - run: |
-          python -m pipelines.batch.registry_sync --emit-sql --prune &gt; sync.sql
+          python -m pipelines.registry_sync --emit-sql --prune &gt; sync.sql
           snow sql -f sync.sql -x
       - run: snow stage copy deploy/spcs/dlt_job.tmpl.yaml @DLT_DB.DEPLOY.SPECS --overwrite -x
       - run: |
@@ -85,26 +85,31 @@ export default function Deploy() {
           </li>
           <li>
             <b>
-              <code>deploy/spcs/job.yaml</code>
+              <code>deploy/spcs/dlt_job.tmpl.yaml</code>
             </b>{' '}
-            — the default job-per-pipeline spec (run-to-completion). The container runs under a role, so
-            the pipeline uses <code>authenticator="oauth"</code> with the session token — no credentials in
-            the image. <code>service.yaml</code> is the optional long-running (near-real-time) variant.
+            — the job-per-pipeline spec (run-to-completion), rendered locally by{' '}
+            <code>generate_tasks.py</code> and inlined into each Task. The container runs under a
+            role, so the pipeline uses <code>authenticator="oauth"</code> with the session token —
+            no credentials in the image. Run <code>make emit</code> to see the exact spec that will
+            be applied.
           </li>
           <li>
             <b>
               <code>deploy/tasks/generate_tasks.py</code>
             </b>{' '}
-            — reads the registry and emits <b>one Snowflake Task per pipeline</b>, each on its own cron.
-            Each Task references the spec template on the stage and binds the pipeline name with{' '}
-            <code>USING (pipeline =&gt; &apos;name&apos;)</code> — the job spec is not baked into the image.
+            — reads the registry and emits <b>one Snowflake Task per scheduled pipeline</b>, each on
+            its own cron. Each Task carries its job spec <b>inlined</b> via{' '}
+            <code>FROM SPECIFICATION $$..$$</code>, rendered locally at generate time, so the
+            emitted SQL states exactly what will run and nothing is resolved later. The pipeline
+            name is the only argument the container gets — the config is read from the registry
+            table, so the job spec is not baked into the image either.
           </li>
         </ul>
 
         <h3>Adding a pipeline (no rebuild)</h3>
         <ol className="steps">
           <li>
-            <b>Edit</b> <code>registry.yml</code> (authoring format) and <b>sync</b> the entry into{' '}
+            <b>Edit</b> a <code>registries/*.yml</code> file (authoring format) and <b>sync</b> the entry into{' '}
             <code>OPS.PIPELINE_REGISTRY</code>.
           </li>
           <li>
@@ -128,7 +133,7 @@ export default function Deploy() {
         <CodeBlock label="keyless service identity" html={OIDC_USER_SQL} />
         <p>
           The <code>deploy</code> workflow does the <b>repeatable</b> deploy (the one-time bootstrap DDL
-          stays an admin task): sync <code>registry.yml</code> into the table, upload the spec template,
+          stays an admin task): sync every <code>registries/*.yml</code> into the table,
           and (re)create the Tasks. The registry sync uses <code>registry_sync --emit-sql</code>, which
           prints inlined-literal <code>MERGE</code> statements so everything runs through <code>snow sql</code>{' '}
           on the OIDC auth alone — the runner needs no Python-connector credentials.

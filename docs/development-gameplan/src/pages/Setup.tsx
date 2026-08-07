@@ -32,17 +32,22 @@ make dev-spec-upload          <span class="cmt"># upload the dev spec templates 
 make dev-pool-status          <span class="cmt"># wait until DLT_DEV_POOL is ACTIVE/IDLE</span>
 
 <span class="cmt"># Smoke test — the sample generator needs no source secret:</span>
-make dev-run NAME=sample      <span class="cmt"># runs in SPCS → DLT_DEV_DB.DEV_&lt;snowflake_user&gt;</span>
+make run-spcs NAME=sample      <span class="cmt"># runs in SPCS → DLT_DEV_DB.DEV_&lt;snowflake_user&gt;</span>
 <span class="cmt"># success prints: Job DLT_DEV_SAMPLE completed successfully with status: DONE.</span>
 
 <span class="cmt"># Verify the load (expect 5 + 5):</span>
 <span class="cmt">--   SELECT COUNT(*) FROM DLT_DEV_DB.DEV_&lt;user&gt;.CUSTOMERS;</span>
 <span class="cmt">--   SELECT COUNT(*) FROM DLT_DEV_DB.DEV_&lt;user&gt;.ORDERS;</span>
 
-<span class="cmt"># Real source — bind its credential from a Snowflake SECRET:</span>
-make dev-run NAME=github_issues \\
-  SECRET=DLT_DB.OPS.GITHUB_ISSUES_TOKEN \\
-  ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN   <span class="cmt"># add EAI=&lt;name&gt; for external egress</span>`;
+<span class="cmt"># Real source — the SECRET, its env var and the EAI come FROM THE REGISTRY,</span>
+<span class="cmt"># so a dev run takes the same single argument a scheduled Task does:</span>
+make run-spcs NAME=github_issues
+
+<span class="cmt"># Override only to test a credential that is not in the registry yet:</span>
+make run-spcs NAME=github_issues \\
+  SECRET=DLT_DB.OPS.GITHUB_TOKEN \\
+  ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN \\
+  EAI=GITHUB_API_EAI`;
 
 export default function Setup() {
   return (
@@ -122,7 +127,7 @@ export default function Setup() {
           <code>sample</code> pipeline is an in-code generator, so it runs in an SPCS container with{' '}
           <b>no source secret</b> — the fastest proof the whole path works. For a real source, its
           credential lives in a Snowflake <b>SECRET</b> that the dev spec binds into the container env var
-          named by <code>ENVVAR</code>; <code>pipelines/batch/run.py</code> resolves the registry&apos;s{' '}
+          named by <code>ENVVAR</code>; <code>pipelines/run.py</code> resolves the registry&apos;s{' '}
           <code>secret:</code> ref through <code>dlt.secrets</code>, which reads that env var.{' '}
           <code>DLT_DATASET</code> (defaulting to <code>DEV_&lt;snowflake_user&gt;</code> from your
           connection) targets your isolated schema. The container reads its config from{' '}
@@ -131,8 +136,9 @@ export default function Setup() {
         <CodeBlock label="develop in Snowflake (SPCS)" html={DEV_RUN} />
         <Note variant="tip">
           Clean up a sandbox when done: <code>DROP SCHEMA IF EXISTS DLT_DEV_DB.DEV_&lt;user&gt;;</code>. The{' '}
-          <code>CREATE SECRET</code> DDL and optional External Access Integration (for external sources)
-          are a follow-up step; <code>make dev-run</code> prints the exact wiring it expects.
+          <code>CREATE SECRET</code> DDL and the External Access Integration are created by{' '}
+          <code>make setup-source SOURCE=&lt;name&gt; CONFIRM=1</code>, and the registry entry names
+          both — so <code>make run-spcs</code> looks them up rather than asking you to retype them.
         </Note>
 
         <h3>4. Production — a separate, customer-tailored flow</h3>
@@ -144,7 +150,7 @@ export default function Setup() {
         </p>
         <CodeBlock label="production (tailor first)" html={SETUP_PROD} />
         <p>
-          Then sync <code>registry.yml</code> into <code>OPS.PIPELINE_REGISTRY</code> and generate one Task
+          Then sync every <code>registries/*.yml</code> into <code>OPS.PIPELINE_REGISTRY</code> and generate one Task
           per scheduled pipeline. See <b>Snowflake &amp; Deploy</b> for the automated OIDC path.
         </p>
         <CodeBlock label="tasks" html={TASKS} />

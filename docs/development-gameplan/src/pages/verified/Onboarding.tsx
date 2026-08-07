@@ -50,7 +50,7 @@ export default function VerifiedOnboarding() {
         <h3>Fitting our registry (design note)</h3>
         <p>
           Our runner dispatches core sources (<code>sql_database</code> / <code>rest_api</code>)
-          purely from <code>registry.yml</code>. A verified source is vendored code, so integrating
+          purely from a <code>registries/*.yml</code> entry. A verified source is vendored code, so integrating
           it means vendoring the module under <code>sources/</code> and adding a dispatch branch in{' '}
           <code>run.py</code> (e.g.{' '}
           <code>source: salesforce → salesforce_source(...)</code>). Note this is a forthcoming
