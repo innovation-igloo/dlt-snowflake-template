@@ -17,14 +17,55 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Import check
-        run: python -c "import pipelines.batch.run, pipelines.batch.models, pipelines.common.observability, pipelines.common.snowflake_session"
+        run: python -c "import pipelines.run, pipelines.registry_sync, pipelines.api_batch.run, pipelines.db_batch.run, pipelines.common.models, pipelines.common.runner, pipelines.common.registry_store, pipelines.common.observability, pipelines.common.snowflake_session"
+      - name: Import check (models stays execution-dependency-free)
+        # deploy/tasks/generate_tasks.py imports pipelines.common.models to emit Task
+        # DDL in CI, where neither dlt nor the Snowflake connector is installed. This
+        # proves that constraint holds by importing it in a subprocess where both are
+        # blocked, so an accidental top-level `import dlt` fails here rather than in a
+        # deploy job. Checks that genuinely need dlt live in common/runner.py.
+        run: |
+          python - <<'PY'
+          import sys
+          class Blocker:
+              def find_module(self, name, path=None):
+                  if name.split('.')[0] in ('dlt', 'snowflake'):
+                      return self
+              def load_module(self, name):
+                  raise ImportError(f"{name} must not be importable from common.models")
+          sys.meta_path.insert(0, Blocker())
+          import pipelines.common.models  # noqa: F401
+          import deploy.tasks.generate_tasks  # noqa: F401
+          print("ok: models and generate_tasks import with dlt + connector blocked")
+          PY
       - name: Import check (CDC subsystem)
         # CDC modules defer the Snowpipe Streaming SDK + drivers, so they import
         # without the `cdc` extra. This guards the package wiring stays intact.
         run: python -c "import pipelines.cdc.run_cdc, pipelines.cdc.cdc_config, pipelines.cdc.checkpoint_store, pipelines.cdc.sources"
       - name: List registry
-        run: python -m pipelines.batch.run --list
+        run: python -m pipelines.run --list
+      - name: List registry (per package)
+        # Each package must see only its own pipelines. A package that can list
+        # another's means the supported-source filtering has regressed.
+        run: |
+          python -m pipelines.api_batch.run --list
+          python -m pipelines.db_batch.run --list
       - name: List CDC registry
         run: python -m pipelines.cdc.run_cdc --list
       - name: Tests
         run: pytest -q
+      - name: Task DDL renders, and resume matches it
+        # CREATE OR ALTER TASK resets a Task to suspended, so CD applies resume.sql
+        # straight after tasks.sql. If the two outputs ever disagree about which
+        # pipelines are Tasks, some schedule silently stops on the next deploy.
+        run: |
+          python -m deploy.tasks.generate_tasks > /tmp/tasks.sql
+          python -m deploy.tasks.generate_tasks --resume > /tmp/resume.sql
+          tasks=$(grep -c '^CREATE OR ALTER TASK' /tmp/tasks.sql || true)
+          resumes=$(grep -c '^ALTER TASK' /tmp/resume.sql || true)
+          echo "tasks=$tasks resumes=$resumes"
+          test "$tasks" = "$resumes"
+          # A staged spec template would reintroduce the pypi_shared_repository failure.
+          ! grep -q 'SPECIFICATION_TEMPLATE_FILE' /tmp/tasks.sql
+          # A fixed job-service NAME works exactly once, then collides for 30 days.
+          ! grep -q 'NAME =' /tmp/tasks.sql

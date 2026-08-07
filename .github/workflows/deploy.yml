@@ -1,7 +1,11 @@
 name: deploy
 
-# Repeatable CD for the dlt registry: sync registry.yml into the control table,
-# ship the SPCS job spec template, and (re)create the per-pipeline Tasks.
+# Repeatable CD for the dlt registry: sync every package's registries/*.yml into the
+# control plane table, then (re)create and resume the per-pipeline Tasks.
+#
+# NOTHING IS STAGED for production. The job spec is rendered locally by generate_tasks.py
+# and inlined into each Task, so there is no spec template to upload here. The DEV job
+# templates are staged, by `make dev-spec-upload`, which is a separate manual step.
 #
 # Keyless auth via GitHub OIDC + a Snowflake TYPE=SERVICE user with a matching
 # WORKLOAD_IDENTITY (see sql/prod/03b_service_user_oidc.sql). No secrets stored except
@@ -11,23 +15,76 @@ name: deploy
 # sql/prod/ — including sql/base/03_registry.sql, which creates OPS.PIPELINE_REGISTRY
 # and @DEPLOY.SPECS. This workflow does not run account-level DDL.
 
-# Manual-only: run from the Actions tab (workflow_dispatch) once the OIDC service
-# user, repo secret/vars, and the `deploy` environment are configured (see
-# sql/prod/03b_service_user_oidc.sql and the README CI/CD section). It does NOT run on
-# push, so it never fails before Snowflake auth is set up.
+# Manual-only BY DESIGN. Run it from the Actions tab once the OIDC service user, the repo
+# secret/vars and the `deploy` environment exist (see sql/prod/03b_service_user_oidc.sql and
+# the README CI/CD section). A template that starts deploying to somebody's account the moment
+# they clone it is wrong, and manual-only also means this never fails before Snowflake auth is
+# configured.
+#
+# TO DEPLOY ON MERGE, uncomment the `push` block below. Configure these first, or the first
+# push after merging will fail:
+#   1. sql/base/ and sql/prod/ applied by an admin (make setup-base, make setup-prod)
+#   2. sql/prod/03b_service_user_oidc.sql applied, so DLT_DEPLOYER has a WORKLOAD_IDENTITY
+#      whose subject matches this repo AND `environment:deploy`
+#   3. Repo secret SNOWFLAKE_ACCOUNT, repo vars SNOWFLAKE_USER / SNOWFLAKE_ROLE /
+#      SNOWFLAKE_WAREHOUSE
+#   4. A `deploy` GitHub environment (add required reviewers if you want an approval gate)
 on:
   workflow_dispatch:
+  # push:
+  #   branches: [main]
+
+# A HALF-APPLIED DEPLOY IS WORSE THAN A SLOW ONE, so queue rather than cancel. Cancelling
+# mid-run could leave the registry table synced but the Tasks that read it unapplied, or Tasks
+# applied but left suspended by CREATE OR ALTER TASK.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
 
 permissions:
   id-token: write # required for OIDC
   contents: read
 
 jobs:
+  # Compute the path filters ONCE and let every downstream job read the outputs. Without this
+  # each job would need its own filter step and they could disagree.
+  #
+  # `sql/**` IS DELIBERATELY IN NO FILTER. Those files create databases, roles and grants as
+  # SYSADMIN, USERADMIN and ACCOUNTADMIN -- privileges DLT_DEPLOYER does not have and should
+  # not be given. They stay a human `make setup-base` / `setup-prod` / `setup-source`. CI
+  # applying them would either fail on privileges or demand an over-privileged deploy user.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.filter.outputs.image }}
+      registry: ${{ steps.filter.outputs.registry }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            image:
+              - 'deploy/spcs/Dockerfile'
+              - 'pipelines/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            registry:
+              - 'pipelines/*/registries/**'
+              - 'pipelines/common/models.py'
+              - 'deploy/tasks/**'
+              - 'deploy/spcs/dlt_job.tmpl.yaml'
+
   build-image:
-    # Builds the SPCS container image on a native linux/amd64 runner (SPCS pools
-    # are x86_64). This is the right place to build it -- an Apple Silicon laptop
-    # would have to emulate amd64 via QEMU. Skip with inputs if the image is
-    # unchanged (rebuild only for code/dependency changes).
+    # Builds the SPCS container image on a native linux/amd64 runner (SPCS pools are x86_64).
+    # This is the right place to build it -- an Apple Silicon laptop would have to emulate
+    # amd64 via QEMU.
+    #
+    # Pressing the button means "deploy all of it", so the filter applies only to `push`.
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     environment: deploy
     env:
@@ -59,9 +116,23 @@ jobs:
           docker push "$target"
 
   deploy:
+    needs: [changes, build-image]
+    # READ THIS BEFORE SIMPLIFYING IT TO A BARE `needs:`.
+    #
+    # A skipped job is NOT a passed job: `needs:` propagates a skip, so once build-image is
+    # path-filtered, a registry-only change would skip the image AND silently skip this job
+    # too. Tasks would then never be reapplied, with a green checkmark on the run.
+    #
+    # `always()` decouples this job from the upstream conclusion, and the explicit
+    # `!= 'failure'` puts back the one thing that should stop it: a genuinely broken image
+    # build. Cancelled counts as a stop too.
+    if: >-
+      always()
+      && needs.build-image.result != 'failure'
+      && needs.build-image.result != 'cancelled'
     runs-on: ubuntu-latest
     # Gate on a GitHub environment (add required reviewers in repo settings).
-    # The OIDC subject in 02b_service_user_oidc.sql uses `environment:deploy`.
+    # The OIDC subject in sql/prod/03b_service_user_oidc.sql uses `environment:deploy`.
     environment: deploy
     env:
       SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
@@ -92,14 +163,17 @@ jobs:
       - name: Verify Snowflake connection
         run: snow connection test -x
 
-      - name: Sync registry.yml -> OPS.PIPELINE_REGISTRY
+      - name: Sync registries/*.yml -> OPS.PIPELINE_REGISTRY
         run: |
-          python -m pipelines.batch.registry_sync --emit-sql --prune > registry_sync.sql
+          python -m pipelines.registry_sync --emit-sql --prune > registry_sync.sql
           echo "----- registry_sync.sql -----" && cat registry_sync.sql
           snow sql -f registry_sync.sql -x
 
-      - name: Upload job spec template to @DEPLOY.SPECS
-        run: snow stage copy deploy/spcs/dlt_job.tmpl.yaml @DLT_DB.DEPLOY.SPECS --overwrite -x
+      # The spec is rendered by generate_tasks.py and INLINED into each Task, so there is
+      # nothing to stage. Uploading it would be harmless but misleading: a stale file on
+      # the stage that no Task reads is exactly the kind of thing somebody later "fixes"
+      # by pointing a Task back at it, reintroducing the pypi_shared_repository failure.
+      # The dev job templates ARE staged; see the dev-spec-upload Make target.
 
       - name: Generate and apply per-pipeline Tasks
         run: |
@@ -107,6 +181,29 @@ jobs:
           echo "----- tasks.sql -----" && cat tasks.sql
           snow sql -f tasks.sql -x
 
-      # Tasks are created SUSPENDED (CREATE OR ALTER). Resume them deliberately —
-      # either manually, or by uncommenting a resume step here once you're ready
-      # for them to start firing on schedule.
+      # CREATE OR ALTER TASK RESETS A TASK TO SUSPENDED, so this step is not optional for
+      # CD the way it is for a human at a terminal. Without it, every deploy silently
+      # stops every schedule it touches: the DDL above succeeds, nothing errors, and the
+      # next cron fire never happens.
+      #
+      # It is deliberately a SEPARATE FILE rather than a line inside tasks.sql, because
+      # suspended-by-default is correct interactively. Generating a schedule and starting
+      # one are different decisions everywhere except here.
+      #
+      # If you would rather CD never started a schedule, comment this out and resume by
+      # hand with `make tasks-resume`. Do that knowingly: the tasks above will sit
+      # suspended and nothing will load.
+      - name: Resume the Tasks that were just applied
+        run: |
+          python -m deploy.tasks.generate_tasks --resume > resume.sql
+          echo "----- resume.sql -----" && cat resume.sql
+          tasks=$(grep -c '^CREATE OR ALTER TASK' tasks.sql || true)
+          resumes=$(grep -c '^ALTER TASK' resume.sql || true)
+          echo "applied $tasks task(s), resuming $resumes"
+          test "$tasks" = "$resumes"
+          snow sql -f resume.sql -x
+
+      # The image is NOT rebuilt here on a registry-only change. Adding or editing a
+      # pipeline is a table change plus a Task change; the container ships no pipeline
+      # definitions. Changing the image or the spec template does need both this workflow's
+      # build job and `make tasks-apply`, because the spec is inlined into each Task.

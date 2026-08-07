@@ -26,12 +26,52 @@ oracle   = ["oracledb"]
 # + pymysql back the verified mysql_binlog adapter. Reference adapters (postgres_wal,
 # sqlserver_cdc, generic_incremental) reuse the postgres/mssql extras + sqlalchemy.
 cdc      = ["snowpipe-streaming>=1.6", "mysql-replication>=1.0", "pymysql"]
-dev      = ["duckdb", "dlt[duckdb]", "pytest>=8", "ruff>=0.15,<0.16"]
+# jinja2 is here solely so tests/test_spec_templates.py can parse the SPCS specs with the
+# SAME engine Snowflake renders them with. generate_tasks.py deliberately substitutes with
+# a regex so it runs in CI with pyyaml alone; the test is what proves the template stays
+# simple enough for that to be equivalent, and it is the only way to catch a bad
+# placeholder without spending a container run.
+dev      = ["duckdb", "dlt[duckdb]", "jinja2", "pytest>=8", "ruff>=0.15,<0.16"]
+# Renders a plan markdown file into a self-contained HTML page (tools/build_plan.py,
+# `make plan`). Separate from dev because it is needed only to rebuild that artifact.
+docs     = ["markdown-it-py>=3", "pygments>=2"]
 
 [tool.setuptools.packages.find]
-# Auto-discover pipelines + every subpackage (batch, common, cdc, cdc.sources.*)
-# so adding a new CDC source package needs no pyproject edit.
+# Auto-discover pipelines + every subpackage (api_batch, db_batch, common,
+# cdc, cdc.sources.*) so adding a new source package needs no pyproject edit.
 include = ["pipelines*"]
+
+[tool.pytest.ini_options]
+# Puts the repo root on sys.path so `import pipelines.*` works when pytest runs from
+# the root without an editable install. Every test file used to do this by hand with
+# a sys.path.insert preamble; this replaces all of them.
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint]
+# EXTENDS the default (E, F) rather than replacing it, so the E402 suppressions that
+# follow `pytest.importorskip` keep working.
+#
+# Only two rules are added, and both are added because the code already claims they
+# apply: a `# noqa: X` naming a rule that is not enabled is a comment pretending to be
+# a constraint. These two are real constraints in this repo.
+#
+#   PLC0415  import-outside-top-level. Deferred imports are LOAD-BEARING here:
+#            pipelines/common/models.py must import with neither dlt nor the Snowflake
+#            connector present (CI proves it in a subprocess with both blocked), and
+#            build_source defers each driver into its own branch so the dispatcher does
+#            not pay for a driver it will not use. Enabling this means a new deferred
+#            import has to be marked deliberately instead of appearing by accident.
+#
+#   BLE001   blind-except. The observability writer catches broadly ON PURPOSE, because
+#            failing to record a run must never fail the run itself. That is the only
+#            place it is defensible, so it should be the only place it is allowed.
+#
+# ANN* is deliberately NOT enabled. It would want return annotations on 22 nested
+# helper functions inside tests and tools/build_plan.py, and 22 suppressions is a worse
+# outcome than the missing annotations. The two stale `noqa: ANN20x` comments were
+# removed instead.
+extend-select = ["PLC0415", "BLE001"]
