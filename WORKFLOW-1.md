@@ -25,7 +25,7 @@ account.
 | [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** |
 | [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | **written**, apply-tested at Gate 5 |
 | [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | **done** |
-| [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
+| [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | **done**, one issue open |
 | [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | not started |
 | [7](#gate-7-ops-dashboard) | ops-dashboard | offline, then live | not started |
 | [8](#gate-8-docs) | Docs | offline | not started |
@@ -488,6 +488,85 @@ the old table and looks like the binding silently failed:
 **Pass.** Rows in both tables. `OPENFLOW_EVENTS` stops advancing. Expect exactly
 one straddling run split across the two tables at the cutover; that is correct,
 not a bug.
+
+**Result.** Done, 2026-08-11. All eight files applied, binding taken, telemetry
+verified landing in the new table.
+
+| Check | Result |
+|---|---|
+| `EVENT_TABLE` | `DLT_DB.OPS.DLT_EVENTS`, `level = ACCOUNT` |
+| Objects | 5 tables, 1 event table, 3 views, 2 streams, 4 ops tasks all `started` |
+| Task names | none match `DLT_TASK_%` |
+| `DLT_EVENTS` | receiving: 1799 METRIC, 977 LOG, 42 SPAN, 20 EVENT |
+| Previous table | `Job` high-water mark unchanged at `2026-08-06 20:39:12` |
+| `LOG_LINES` | 141 `dlt`, 41 `stdlib`, 6 `continuation`, all from `DLT_DEV_SAMPLE` |
+| `METRIC_SAMPLES` | `status` 5 metrics, `system_limits` 4, `system` 2 |
+| Pool cycling | not needed; both pools were already suspended with zero nodes |
+
+**A missing step in Gate 2.** `make run-spcs` failed first time with
+`Failed reading dlt_dev_job_nosecret.tmpl.yaml in stage DLT_DB.DEPLOY.SPECS`.
+Dropping `DLT_DB` took the spec stage with it, and neither Gate 2's list nor the
+plan included `make dev-spec-upload`. It belongs in the rebuild sequence.
+
+**`targets 0 ok / 1 err` is correct, not a failure.** The full return reads
+`last_target_error(DLT): Object 'DLT_PROD_DB.OPS._DLT_RUNS' does not exist`.
+No production pipeline has run yet, so dlt has not created that table; the dev
+run wrote to `DLT_DEV_DB` instead. The per-target exception handler caught it and
+the refresh completed, which is exactly what that handler is for. Gate 6 resolves
+it by running the actual Task.
+
+### The exit-code question, settled
+
+The `status` group emitted five metrics and no exit code:
+
+| Metric | Samples | Value |
+|---|---|---|
+| `container.restarts` | 6 | **0.0** |
+| `container.state.finished` | 7 | 0 to 1 |
+| `container.state.pending` | 7 | 0 |
+| `container.state.running` | 7 | 0 to 1 |
+| `container.state.started` | 7 | 0 to 1 |
+
+`container.restarts = 0`, and the documentation emits the exit code only "if a
+container has restarted previously". Nothing restarted, so nothing was emitted.
+The reference measured a real absence and the documentation describes a real
+conditional; both were correct and only the explanation was missing. `ops/03`
+now carries it, and this run is the evidence.
+
+**The density warning is literally true.** `container.cpu.usage` got 1 sample and
+`container.memory.usage` got 2, against 7 for the static limits, over a run of
+about a minute. A `MAX()` over that is a sampled reading. Neither `network` nor
+`storage` produced any rows, as `ops/03` predicts.
+
+### OPEN ISSUE: the refresh fires every 60 seconds and the warehouse never suspends
+
+Measured: 8 fires in the 7 minutes after apply, one per minute, and `DLT_OPS_WH`
+sits `STARTED`.
+
+The cause is structural, not a bug. `DLT_EVENTS` is now the ACCOUNT event table,
+so it receives telemetry from everything in the account, which on this account is
+about **21,600 rows per minute** from unrelated workloads.
+`SYSTEM$STREAM_HAS_DATA` is therefore permanently true and the trigger fires at
+its throttle limit forever, mostly to find no dlt rows at all.
+
+The design assumed a dedicated event table where the only writer is this fleet.
+That assumption holds on a greenfield customer account and does not hold on a
+shared one.
+
+Cost is roughly 24 XSMALL credits a day for refreshes that usually do nothing.
+The one-line mitigation, which keeps the event-driven mechanism and simply
+throttles it:
+
+```sql
+ALTER TASK DLT_DB.OPS.OBS_REFRESH SUSPEND;
+ALTER TASK DLT_DB.OPS.OBS_REFRESH
+  SET USER_TASK_MINIMUM_TRIGGER_INTERVAL_IN_SECONDS = 900;
+ALTER TASK DLT_DB.OPS.OBS_REFRESH RESUME;
+```
+
+Freshness drops from about a minute to about 15. The template should make this
+interval a documented decision rather than a constant, because the right value
+depends on whether the account's event table is dedicated.
 
 **Also settle here, cheaply.** Whether `container.state.last.finished.exitcode`
 is emitted at all. The reference asserts no container exit code exists anywhere

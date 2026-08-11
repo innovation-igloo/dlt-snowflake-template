@@ -100,6 +100,12 @@ DECLARE
   win_days   INTEGER;
   wm         TIMESTAMP_LTZ;
   merge_sql  VARCHAR;
+  probe_sql  VARCHAR;
+  -- Either 'r.SERVICE_NAME' or a NULL literal for the select list, and either the
+  -- matching GROUP BY fragment or nothing. Decided per target; see the probe in
+  -- the loop. Two variables because a literal cannot be grouped by.
+  svc_col    VARCHAR;
+  svc_group  VARCHAR;
   -- Every ENABLED target, with no exclusions. The reference this was ported
   -- from carried `AND TARGET_DATABASE <> 'DLT'` to skip a control-plane
   -- placeholder; in this template DLT is a real target (DLT_PROD_DB) and is
@@ -511,16 +517,43 @@ BEGIN
   -- -------------------------------------------------------------------------
   FOR tgt IN targets DO
     BEGIN
+      -- DOES THIS TARGET'S _DLT_RUNS HAVE SERVICE_NAME YET?
+      --
+      -- observability.py stamps SNOWFLAKE_SERVICE_NAME onto each run row, and the
+      -- join below prefers it over the timestamp window. But _DLT_RUNS is created
+      -- by dlt on the first run, not by DDL, so its column set reflects WHICHEVER
+      -- IMAGE last wrote to it. An account running a container built before that
+      -- field was added has a table without the column, and a bare
+      -- `r.SERVICE_NAME` fails the whole merge with `invalid identifier`.
+      --
+      -- That is not hypothetical: it is exactly what happened when this SQL was
+      -- applied to an account whose image predated the change. Probing costs one
+      -- cheap INFORMATION_SCHEMA query per target per refresh and makes the SQL
+      -- work on both, so the ops layer can be updated without a lockstep image
+      -- rebuild.
+      probe_sql :=
+        'SELECT COUNT(*) AS N FROM ' || tgt.STEM || '_PROD_DB.INFORMATION_SCHEMA.COLUMNS'
+     || ' WHERE TABLE_SCHEMA = ''OPS'' AND TABLE_NAME = ''_DLT_RUNS'''
+     || '   AND COLUMN_NAME = ''SERVICE_NAME''';
+      EXECUTE IMMEDIATE :probe_sql;
+      IF ((SELECT "N" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))) > 0) THEN
+        svc_col   := 'r.SERVICE_NAME';
+        svc_group := ', r.SERVICE_NAME';
+      ELSE
+        svc_col   := 'NULL::VARCHAR';
+        svc_group := '';
+      END IF;
+
       merge_sql :=
         'MERGE INTO DLT_DB.OPS.PIPELINE_RUNS p USING ('
      || ' WITH dlt_runs AS ('
      || '   SELECT r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES,'
-     || '          r.SERVICE_NAME,'
+     || '          ' || svc_col || ' AS SERVICE_NAME,'
      || '          ANY_VALUE(r.ROW_COUNTS) AS ROW_COUNTS,'
      || '          SUM(CASE WHEN f.key = ''_dlt_pipeline_state'' THEN 0 ELSE f.value::number END) AS ROWS_LOADED'
      || '   FROM ' || tgt.STEM || '_PROD_DB.OPS._DLT_RUNS r,'
      || '        LATERAL FLATTEN(input => r.ROW_COUNTS, outer => TRUE) f'
-     || '   GROUP BY r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES, r.SERVICE_NAME'
+     || '   GROUP BY r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES' || svc_group
      || ' ),'
      || ' dw AS (SELECT MIN(FINISHED_AT) AS DLT_RUNS_FROM FROM ' || tgt.STEM || '_PROD_DB.OPS._DLT_RUNS)'
      || ' SELECT ''' || tgt.STEM || ''' AS TARGET_DATABASE,'
