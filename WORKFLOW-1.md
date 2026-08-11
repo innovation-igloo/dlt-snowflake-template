@@ -93,26 +93,43 @@ Adding it now turns the suite red for eight gates.
 reconcile a half-state, drop it and rebuild.
 
 ```sql
+-- Databases, warehouse and compute pool are SYSADMIN-owned.
+USE ROLE SYSADMIN;
 DROP DATABASE DLT_DB;            -- first: job services live in DEPLOY
 DROP DATABASE DLT_DEV_DB;
 DROP COMPUTE POOL DLT_DEV_POOL;
 DROP WAREHOUSE DLT_DEV_WH;
+
+-- Both roles are USERADMIN-owned, so SYSADMIN cannot drop them.
+USE ROLE USERADMIN;
 DROP ROLE DLT_DEV_ROLE;
 DROP ROLE DLT_LOADER_ROLE;
 ```
 
-Exactly those six. `DLT_DB` goes first because job services live in its `DEPLOY`
-schema and dropping the database cleans them up with it.
+Exactly those six objects. Two things about this block are not obvious and were
+both confirmed by a read-only pre-flight rather than assumed:
+
+- **`DLT_DB` must go first.** Job services live in its `DEPLOY` schema and are
+  cleaned up with the database. Pre-flight found one, `DLT_DEV_SAMPLE`, a
+  completed job service owned by `DLT_DEV_ROLE`.
+- **The two `DROP ROLE`s need `USERADMIN`.** `SHOW ROLES` reports both as
+  `owner: USERADMIN`, while everything else is SYSADMIN-owned. Run as a single
+  SYSADMIN batch, the first four statements succeed and the last two fail, which
+  leaves the account in a *worse* half-state than it started in: the roles
+  survive with all their grants dangling against dropped objects.
 
 **Left alone on purpose:**
 
-- `DLT_DEV_SAMPLE`: a Snowflake-managed `SNOWFLAKE_SERVICE` identity created
-  automatically for the `dlt_dev_sample` service. Not ours to drop; it goes when
-  its service does.
 - `CDC_TARGET`: ACCOUNTADMIN-owned, backs an unrelated Openflow demo. It is
   also the current account event table, which matters at
   [Gate 5](#gate-5-apply-ops-and-take-the-event-table-binding-human).
 - `CDC_DEMO`: SYSADMIN-owned, unrelated to either.
+
+There is **no** `DLT%` user or service identity to preserve. An earlier note
+claimed `DLT_DEV_SAMPLE` was a Snowflake-managed `SNOWFLAKE_SERVICE` identity
+that had to be left alone. `SHOW USERS LIKE 'DLT%'` returns no rows, and
+`SHOW SERVICES` shows `DLT_DEV_SAMPLE` is the job service itself, in
+`DLT_DB.DEPLOY`. It is dropped with the database and needs no special handling.
 
 **Test.** `SHOW DATABASES LIKE 'DLT%'`, and the same for roles, warehouses,
 compute pools.
