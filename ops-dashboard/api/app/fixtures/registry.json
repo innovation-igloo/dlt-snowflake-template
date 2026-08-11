@@ -1,0 +1,14 @@
+[
+  {
+    "name": "pg_public",
+    "schedule": null,
+    "target_database": "DLT",
+    "enabled": true
+  },
+  {
+    "name": "sample",
+    "schedule": "0 3 * * *",
+    "target_database": "DLT",
+    "enabled": true
+  }
+]

@@ -683,16 +683,95 @@ in 5 test files that hardcode the source project's domain. Fix 12 stale
 `V_PIPELINE_RUNS` comments describing an object the code no longer queries.
 
 **Expected, not a bug.** `registry.py` filters `SCHEDULE IS NOT NULL` and only
-`github_issues` is scheduled, so the dashboard shows **one** pipeline.
+`sample` is scheduled, so the dashboard shows **one** pipeline. `pg_public` is
+deliberately unscheduled and is correctly absent.
 
 **Test.** `make -C ops-dashboard test && make -C ops-dashboard lint`, then a live
 run.
 
 **Pass.** Green in fixture mode with no Snowflake connector import at all, which
-is what makes the suite runnable in CI. Then all five pages render against the
+is what makes the suite runnable in CI. Then every endpoint answers against the
 live account with the Gate 6 run visible.
 
-**Result.** _pending_
+**Result.** Done. 80 files copied, 8 dbt files deleted, 38 API tests pass (up from
+34), `ruff` clean, `tsc --noEmit` clean, `oxlint` 0 warnings, production build
+succeeds, root suite back to its 145 passed / 1 skipped baseline. All 10 live
+endpoints return 200 against the real account.
+
+Both halves of the rename were done in parallel and independently reached the same
+decision: rename the whole external surface, not just the payload field. So
+`/api/sports` became `/api/targets`, `?sport=` became `?target=`, and
+`/api/pipelines/{sport}/{name}` became `/api/pipelines/{target}/{name}`. Verified
+they actually agree, because a query-param mismatch is the dangerous case: FastAPI
+would fall back to the `"all"` default rather than erroring, so the filter would
+quietly stop working instead of failing loudly. `?target=NOPE` returns 404, so the
+guard is real and not a silent fallback.
+
+Five defects found, four of them latent in the source project:
+
+1. **`_normalize` did not rename `target_database` to `target`.** The single most
+   valuable find, and fixture tests structurally cannot catch it: `db.query`
+   lowercases column names but does not rename them, so fixture rows carried
+   `target` while live rows carried `target_database`. Every consumer doing
+   `row["target"]` raised `KeyError` **against a real account only**. Two endpoints
+   were dead. Found by running the API in live mode, which is why that step exists
+   rather than trusting a green suite. Pinned by
+   `ops-dashboard/api/tests/test_datasource.py`, and the
+   test was proved to fail with the fix reverted.
+
+2. **`db.py` hardcoded the source project's connection name** as the default. A
+   fresh clone would try to open a connection named after a personal project. Now
+   resolved from `OPS_DASHBOARD_CONNECTION` or the toml's default connection.
+
+3. **The connector only falls back to the default connection when `connect()` gets
+   no keyword arguments at all.** Measured, and counter-intuitive: passing anything,
+   including `client_session_keep_alive`, makes it skip the toml and fail with "User
+   is empty, but it must be provided". Since the UTC session parameter is not
+   optional here, a bare `connect()` was not available, so the default name is now
+   looked up through `CONFIG_MANAGER`. Both the wrong turns are recorded in the
+   comment because the working code looks needlessly indirect without them.
+
+4. **`reference()` in `PipelineDetail.tsx` threw during render.** `reduce` with no
+   seed on an array that is empty for a pipeline with no runs and an empty heatmap.
+   The page's no-runs branch sits far below the throw, so it was unreachable.
+   Confirmed the real `TypeError: Reduce of empty array with no initial value`
+   rather than assuming it. A newly scheduled pipeline before its first fire is the
+   reachable trigger. A scan for the same class across the whole web source found
+   every other `reduce` seeded and no unguarded `Math.max(...spread)`, `JSON.parse`,
+   or non-null index assertions.
+
+5. **`Pipelines.tsx` built `/runs/null`.** It tested that a latest block existed but
+   not that it had a `query_id`, so a `missed` or `upcoming` block rendered a dead
+   link. `TimelineBoard.tsx` already did this correctly, so it was an inconsistency
+   within the source, not a deliberate difference.
+
+Also corrected: 10 `V_PIPELINE_RUNS` references, two of which described the
+superseded per-target-view architecture rather than the one-table-plus-
+`TARGET_DATABASE` design, and one of which was user-visible chrome. Every Snowflake
+object the dashboard names, in SQL and in UI text alike, was cross-checked against
+`SHOW OBJECTS IN SCHEMA DLT_DB.OPS` and exists. `deploy/sql/01_ops_role.sql` was
+rewritten: the dbt grants and all three per-target `DBT_TRIGGER_LOADS` blocks are
+gone, and the header now states that adding a pipeline or a whole new target
+database needs nothing in that file, which is the actual consequence of the
+`TARGET_DATABASE` design.
+
+`test_no_stale_module_paths` caught the port artifact I would otherwise have
+shipped: `db.py` cited `pipelines/common/snowflake_session.py` prefixed with the
+source project's own directory name, so the path did not resolve in this repo. Fixed
+the path rather than exempting the file, same as at Gate 3.
+
+Then the same test exposed a gap in itself, which this gate is the first to hit.
+Its `\b` prefix also matches immediately after a slash, so a correctly written
+nested path under `ops-dashboard/api/tests/` had its tail extracted as though it
+began at `tests/`, and the test failed the doc for naming the file **correctly**.
+Replaced `\b` with a negative lookbehind and added `ops-dashboard` to the prefix
+list, so the new tree is checked rather than allowlisted. Confirmed the test still
+fails on a genuinely bogus path afterwards, since a stale-reference test that has
+stopped detecting anything is worse than no test.
+
+**Not verified.** Page rendering. The static substitutes used were `tsc`, the
+linter, a production build, and driving every endpoint with a live test client,
+which together cover the data-shape and type defects but not visual layout.
 
 ---
 

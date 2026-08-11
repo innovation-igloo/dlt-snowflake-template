@@ -166,15 +166,22 @@ SKIP_DIRS = {
 def test_no_stale_module_paths() -> None:
     """Comments and docs must not name a module or registry file that does not exist.
 
-    Scoped to in-repo `.py` / `.yml` paths under the four source directories, which is
-    where reorganisations actually leave prose behind. Broader patterns pick up external
-    URLs and UI route names and would need an allowlist bigger than the problem.
+    Scoped to in-repo `.py` / `.yml` paths under the source directories, which is where
+    reorganisations actually leave prose behind. Broader patterns pick up external URLs
+    and UI route names and would need an allowlist bigger than the problem.
 
     A reference to a file that exists nowhere at any path is the worst kind of comment:
     it cannot be followed, and it makes a reader distrust the ones that are correct.
+
+    The lookbehind matters. `\\b` alone also matches after a slash, so a correct nested
+    path such as one under `ops-dashboard/api/tests/` would have its tail extracted as
+    though it began at `tests/`, which resolves nowhere and fails the test for naming
+    the file correctly. Anchoring to a true path start is what lets deeper trees be
+    checked at all rather than allowlisted away.
     """
     pattern = re.compile(
-        r"\b((?:pipelines|deploy|tools|tests)/[A-Za-z0-9_./-]+\.(?:py|yml|yaml))"
+        r"(?<![A-Za-z0-9_./-])"
+        r"((?:pipelines|deploy|tools|tests|ops-dashboard)/[A-Za-z0-9_./-]+\.(?:py|yml|yaml))"
     )
     stale: list[str] = []
     for path in ROOT.rglob("*"):
