@@ -23,7 +23,7 @@ account.
 | [0](#gate-0-tracking-documents) | This file, plus the backlog | offline | **done** |
 | [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | **done** |
 | [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** |
-| [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | not started |
+| [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | **written**, apply-tested at Gate 5 |
 | [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | not started |
 | [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
 | [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | not started |
@@ -307,7 +307,74 @@ limit rather than as a parser bug.
 `SPORT`. No ops task name matches `DLT_TASK_%`. Every `ops/NN` cross-reference
 in a comment points at a file that exists.
 
-**Result.** _pending_
+**Result.** Written 2026-08-11, 1,647 lines across eight files. All structural
+checks pass: zero `SPORT` identifiers, every `ops/NN` and `base/NN`
+cross-reference resolves, balanced dollar-quoting, no odd-quote lines, no
+source-project references, no em-dashes, 143 tests green.
+
+**The compile test could not be run as specified, and that is a real gap.**
+`only_compile` wraps the statement in `EXPLAIN`, which rejects DDL and DCL:
+`GRANT SELECT ON TABLE ...` fails with `syntax error ... unexpected 'GRANT'`,
+which looks like a syntax error in the SQL and is not. `CREATE EVENT TABLE` and
+`ALTER ACCOUNT` do compile. So statement-level verification was done another way:
+
+| Statement | How verified |
+|---|---|
+| `ALTER ACCOUNT SET EVENT_TABLE` | `only_compile`, passed |
+| `CREATE EVENT TABLE IF NOT EXISTS` | `only_compile`, passed |
+| `GRANT` on a schema, multi-privilege | executed against a throwaway role, then revoked |
+| `GRANT SELECT`/`DELETE` on an event table | executed against a throwaway event table, then dropped |
+| `ALTER TABLE <event table> SET CHANGE_TRACKING` | executed against the same throwaway |
+| The two procedures | structure only. Snowflake does not validate a scripting body at creation, so Gate 5 is the first real test. |
+
+Probes used throwaway objects and roles specifically so that the grants
+`ops/01` makes were not pre-applied to `DLT_LOADER_ROLE`. Two grants made during
+an earlier probe **were** applied and then revoked, so Gate 5 remains an honest
+test of whether `ops/01`'s grant set is complete.
+
+### Three defects found in the reference while porting
+
+1. **The pipeline-membership filter would have matched zero rows.** The reference
+   selects pipeline runs with `STARTSWITH(t.PIPELINE, LOWER(stem) || '_')`, which
+   assumes the pipeline name embeds its target database (`nfl_schedules` belongs
+   to `NFL`). This template does not require that convention: `github_issues`
+   targets `DLT`. Replaced with a lookup against `PIPELINE_REGISTRY`, which is
+   both correct here and one fewer convention for an adopter to obey. Combined
+   with the `<> 'DLT'` filter, the reference's version would have produced an
+   empty `PIPELINE_RUNS` in two independent ways.
+
+2. **The claim that no container exit code exists is half right.** The reference
+   says `container.state.last.finished.exitcode` "appears in the documentation
+   and not in the output". The documentation qualifies it with "if a container has
+   restarted previously", and a job container that starts once and exits has no
+   previous run. Both observations are correct; the explanation was missing.
+   Recorded in `ops/03` as a conditional absence rather than a documentation bug.
+
+3. **A tagging note that is not true here.** The reference states the
+   `DLT_TASK_%` tasks are tagged by `generate_tasks.py`. This template's
+   generator does not tag anything. `ops/08` records the gap explicitly, and
+   notes that it does not break cost attribution, because SPCS credits bill to
+   the compute pool and `DLT_POOL` is tagged.
+
+### The 810-line file, split
+
+Extracted verbatim with `sed` rather than retyped, so the parse regex, the two
+`CONVERT_TIMEZONE` conversions, `RESULT_LIMIT => 10000` and all three `QUALIFY`
+clauses are byte-identical to a working implementation. Only the deliberate
+changes were edited in.
+
+| Our file | Lines | From reference `04` |
+|---|---|---|
+| `04_run_tables.sql` | 183 | 72-164, 759-773 |
+| `05_refresh.sql` | 668 | 165-758 |
+| `06_refresh_tasks.sql` | 99 | 775-810 |
+| `07_retention.sql` | 129 | reference `05_retention.sql` |
+| `08_cost_tags.sql` | 119 | reference `08`, dbt and per-target objects removed |
+
+`SP_OBS_REFRESH` is still 546 lines and this split does not change that. The
+reason it is not decomposed is recorded in `BACKLOG.html`: every stream read has
+to stay inside one transaction, because reading a stream advances its offset on
+commit.
 
 ---
 
@@ -514,6 +581,66 @@ This is worth knowing rather than re-deriving, because the helper-function path
 is genuinely the better answer for an adopter on a shared or governed account
 where `ALTER ACCOUNT` is not available. That tradeoff is recorded in
 `01_event_table.sql` and in [the backlog](#backlog).
+
+### Comment style for the ops files
+
+**Forward-looking rationale only.** Keep every load-bearing invariant and the
+performance reasoning that justifies the architecture, but state it in the
+present tense. The reference records its own evolution at length: "this stopped
+being a view", "an earlier version of this file claimed", "considered again and
+rejected again", "the era paid off exactly as predicted". Thirteen such markers
+across seven files.
+
+Those are good engineering notes and they are the changelog of a project the
+customer has never seen. "This stopped being a view" carries no information for
+a reader who never had a view. So the reasoning survives and the autobiography
+does not:
+
+```
+-- reference:  WHY THIS STOPPED BEING A VIEW
+--             The original view was the right call at 74,000 rows...
+-- template:   WHY TABLES AND NOT VIEWS
+--             Parsing on read costs 4.6 to 6.0s per uncached query...
+```
+
+Superseded-rationale paragraphs are dropped outright rather than preserved as
+corrections, with one exception: where the reference's *stated reason* is wrong
+and the *conclusion* is right, the correct reason replaces it. See below.
+
+### No database-level event-table binding
+
+The reference sets both, calling the database-level one "belt and braces, and
+free". The template sets **only** the account binding, with a comment recording
+that the database-level one was measured to have no effect on SPCS.
+
+Free is true, but a file that spends twenty lines proving a database-level
+binding does nothing for SPCS and then sets one anyway teaches the opposite of
+its own finding to anyone who skims it.
+
+### Why the shared event table cannot feed this design, corrected
+
+The reference gives three reasons for an owned event table. The third is
+**change tracking cannot be set on an object in the SNOWFLAKE database, and a
+stream requires it**. That reason is false, and it was repeated here before
+being checked.
+
+Measured 2026-08-11. As ACCOUNTADMIN, an `APPEND_ONLY` stream on
+`SNOWFLAKE.TELEMETRY.EVENTS` was created successfully and returned 4,557,131
+rows. Streams on the shared event table work.
+
+The conclusion survives for a different reason. With `USE SECONDARY ROLES NONE`,
+`DLT_LOADER_ROLE` cannot see `SNOWFLAKE.TELEMETRY` at all, **even with
+`IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE`** granted; that privilege reaches
+`ACCOUNT_USAGE` but not `TELEMETRY`. A task runs the owner's primary role alone,
+and the ops layer is loader-owned and task-driven. So the shared table is
+unreachable in exactly the execution context that matters.
+
+**This is also a warning about how to test.** The first loader-role probe
+appeared to succeed, because an interactive session carries secondary roles and
+resolved the shared table through one of them. The reference documents this trap
+for its `ACCOUNT_USAGE` grant; the same trap invalidates any privilege test run
+interactively without disabling secondary roles first. Reasons 1 (retention
+policy scoping) and 2 (ownership and grants) were never in doubt.
 
 ### The first-load problem
 
