@@ -8,9 +8,21 @@ Two public entry points:
         every log record.
 
     record_run(spec, *, status, load_id, row_counts, error) -> None
-        Best-effort: writes one row to DLT_DB.OPS._DLT_RUNS via a transient
-        dlt pipeline.  Any exception is swallowed so the data load is never
-        blocked by telemetry failures.
+        Best-effort: writes one row to <destination database>.OPS._DLT_RUNS via a
+        transient dlt pipeline.  Any exception is swallowed so the data load is
+        never blocked by telemetry failures.
+
+WHERE THE RUN TABLE LIVES, AND WHY IT IS FRAGMENTED
+    _DLT_RUNS is written to the DESTINATION database, not to the control plane.
+    A pipeline whose registry entry sets `database: SALES` writes to
+    SALES_PROD_DB.OPS._DLT_RUNS, so there is one run table per target database
+    rather than one for the fleet.
+
+    That is deliberate: run metadata lives beside the data it describes, so a
+    consumer granted one database sees its own run history and nothing else.
+    The cost is that anything wanting a fleet-wide view has to union across
+    databases, which is exactly what SP_OBS_REFRESH (sql/ops/05_refresh.sql)
+    does, looping target databases from the registry.
 """
 
 from __future__ import annotations
@@ -92,12 +104,18 @@ def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
 #               creates it. Every dashboard built on a healthy account then breaks the
 #               moment it is pointed at a fresh one, and the query that would tell you
 #               what went wrong is the one that errors.
+#
+# Declaring a column here puts it in the dlt schema, which is what makes it exist in the
+# destination on the FIRST load even when its value is NULL. That is the whole point of
+# listing columns that carry no type ambiguity: `load_id` and `service_name` are plain
+# text and would infer fine, but only if a row ever supplied them.
 _RUN_COLUMNS: dict[str, Any] = {
     "row_counts": {"data_type": "json"},
     "error": {"data_type": "text"},
     "load_id": {"data_type": "text"},
     "resources": {"data_type": "text"},
     "params": {"data_type": "json"},
+    "service_name": {"data_type": "text"},
 }
 
 
@@ -145,6 +163,17 @@ def record_run(
             # read alongside its run.
             "resources": ",".join(resources) if resources else None,
             "params": params,
+            # SPCS sets this in every container. It is what lets the observability layer
+            # join a run row to its container telemetry by EQUALITY rather than by a
+            # timestamp window, which is the weakest link in that join: _DLT_RUNS has no
+            # query id, so without this two runs of the same pipeline finishing close
+            # together can only be told apart by time.
+            #
+            # Values differ by how the job was submitted, and neither is a bug:
+            #   prod  JOB_<uuid>        a Task submits an UNNAMED job service
+            #   dev   dlt_dev_<name>    make run-spcs names it explicitly
+            # Absent outside SPCS (local runs), hence the plain .get with no default.
+            "service_name": os.environ.get("SNOWFLAKE_SERVICE_NAME"),
             "finished_at": datetime.now(timezone.utc).isoformat(),
         }
 

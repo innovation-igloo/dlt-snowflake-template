@@ -36,7 +36,35 @@
 # The container reads its full spec from DLT_DB.OPS.PIPELINE_REGISTRY at runtime
 # (DLT_REGISTRY_SOURCE=auto -> table, because the OAuth session token is mounted in
 # SPCS). Snowflake auth uses that ambient token; no Snowflake credential is baked in.
+#
+# WHY platformMonitor IS HERE, AND WHY ALL FIVE GROUPS
+#   Container logs reach the event table with no configuration at all. METRICS DO NOT:
+#   without the block below the account collects zero rows of CPU, memory or container
+#   state, and the observability layer's resource columns are all NULL while every
+#   object involved looks correctly configured.
+#
+#   The Prometheus-sidecar restriction in the SPCS documentation reads like a
+#   prohibition on metrics for jobs, but it governs user-published metrics, which are a
+#   different mechanism. Platform metrics are accepted by EXECUTE JOB SERVICE.
+#
+#   All five groups are on deliberately, because collecting is cheap and re-running a
+#   fleet to add a group later is not. Downstream queries select what they need. Expect
+#   `storage` to emit nothing here: storage metrics come from block-storage volumes and
+#   these containers mount none. See sql/ops/03_metrics.sql.
+#
+#   INDENTATION IS LOAD-BEARING. platformMonitor is a SIBLING of containers, at two
+#   spaces. Nested under containers it is still valid YAML and the spec still has a
+#   containers key, so nothing rejects it and no metrics ever arrive.
+#   tests/test_spec_templates.py asserts the nesting for exactly this reason.
 spec:
+  platformMonitor:
+    metricConfig:
+      groups:
+        - system
+        - system_limits
+        - status
+        - network
+        - storage
   containers:
     - name: dlt
       image: /DLT_DB/DEPLOY/IMAGES/dlt-pipeline:latest

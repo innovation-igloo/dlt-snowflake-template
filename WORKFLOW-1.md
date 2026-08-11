@@ -24,7 +24,7 @@ account.
 | [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | **done** |
 | [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** |
 | [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | **written**, apply-tested at Gate 5 |
-| [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | not started |
+| [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | **done** |
 | [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
 | [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | not started |
 | [7](#gate-7-ops-dashboard) | ops-dashboard | offline, then live | not started |
@@ -412,7 +412,53 @@ happily and the metrics would simply never arrive.
 spec. The new nesting test fails when the block is deliberately mis-indented.
 Verify the test can actually fail before trusting it.
 
-**Result.** _pending_
+**Result.** Done, 2026-08-11. 146 tests green (143 plus three nesting tests),
+lint clean.
+
+| Item | Outcome |
+|---|---|
+| `platformMonitor` | All three batch templates, 2-space sibling of `containers`, all five groups. Verified by parsing the YAML, not by grepping the text. |
+| `cdc_service.tmpl.yaml` | Deliberately excluded. It is a long-running service, and the layer filters `snow.service.type = 'Job'`. |
+| `make setup-ops` | `CONFIRM=1` guarded, and the guard text warns about the account rebinding rather than just listing objects. |
+| `build/tasks.sql` | `platformMonitor` inlined at 2 spaces inside `FROM SPECIFICATION $$`. `make tasks-apply` succeeded, so Snowflake accepts the spec. |
+| `observability.py` | Module docstring corrected, fragmentation documented, `SNOWFLAKE_SERVICE_NAME` stamped and declared. |
+| `05_refresh.sql` join | Now prefers `SERVICE_NAME` equality, falling back to the time window. |
+
+### The nesting test earns its place immediately
+
+Mis-indenting `platformMonitor` into the container and re-running the suite:
+**1 failed, 18 passed.** Every other test in the file passed with the bug in
+place, including `test_template_is_valid_yaml_once_rendered`, because a nested
+block is still valid YAML and the spec still has a `containers` key.
+
+That is the whole argument for the test. The real-world symptom of this mistake
+is not an error, it is NULL resource columns appearing days later and looking
+like a telemetry collection problem.
+
+### The first-load guarantee already existed and had never run
+
+The plan treated "guarantee every declared column exists on the first load" as
+work to do. `_RUN_COLUMNS` already declares `error`, `resources` and `params`,
+with the reasoning written out. It was added 2026-08-07, and the `_DLT_RUNS`
+table measured during planning was written 2026-07-19, so **the fix postdates the
+evidence of the bug.**
+
+So this is not missing work, it is unverified work, and it moves to Gate 6
+check (b). Worth stating plainly: the earlier finding that those columns were
+absent was true of the old table and is not evidence about the current code.
+
+`service_name` was added to the same dict for the same reason. It is plain text
+and would infer correctly, but only if some row ever supplied it, and a local run
+has no service name at all.
+
+### Why the join needed two arms rather than a replacement
+
+`SERVICE_NAME` equality is an exact key and the timestamp window is not, so the
+temptation is to just swap them. Both are kept because `SERVICE_NAME` is NULL for
+anything that ran outside SPCS and for every row written before it was stamped.
+The `IS NULL` guards make the arms mutually exclusive, which matters more than it
+looks: a row matching both would put two rows in the MERGE source for one
+`QUERY_ID`, and that fails the entire refresh with "Duplicate row detected".
 
 ---
 

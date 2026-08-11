@@ -159,7 +159,7 @@ endef
         cdc-spec-upload cdc-service-up cdc-service-status cdc-service-down \
         docs-install docs-dev docs-build \
         sync-sql tasks-sql tasks-resume-sql emit \
-        setup-base setup-dev setup-prod setup-source new-source \
+        setup-base setup-dev setup-prod setup-ops setup-source new-source \
         image-build image-login image-push \
         dev-spec-upload dev-pool-status snow-env \
         sync-apply tasks-apply tasks-resume deploy \
@@ -355,6 +355,30 @@ setup-prod: ## Apply production DDL sql/prod/* -- tailor to the customer's needs
 		echo "== applying $$f =="; $(SNOW) -f $$f || exit 1; \
 	done
 	@echo "Prod ready. Optional: sql/prod/03b_service_user_oidc.sql (set SUBJECT for keyless CI/CD)."
+
+# Observability layer. Applied after setup-prod because ops/08 tags DLT_WH and
+# DLT_POOL, and ALTER ... SET TAG has no IF EXISTS form.
+#
+# THIS TARGET REDIRECTS THE ACCOUNT EVENT TABLE. There is one per account, so
+# whatever was reading the previous one goes blind. sql/ops/01_event_table.sql
+# carries the check to run first and the statement to reverse it.
+setup-ops: ## Apply the observability layer sql/ops/* -- REBINDS THE ACCOUNT EVENT TABLE (guard: CONFIRM=1)
+	@if [ "$(CONFIRM)" != "1" ]; then \
+		echo "Creates DLT_OPS_WH, the DLT_EVENTS event table, parsed log/metric"; \
+		echo "tables fed by streams, the TASK_RUNS / PIPELINE_RUNS run layer, a"; \
+		echo "triggered refresh task, retention and cost tags."; \
+		echo ""; \
+		echo "WARNING: this runs ALTER ACCOUNT SET EVENT_TABLE. An account has ONE,"; \
+		echo "so anything already reading it stops receiving telemetry. Check first:"; \
+		echo "  SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT;"; \
+		echo "See the header of sql/ops/01_event_table.sql before running this."; \
+		echo ""; \
+		echo "Re-run with CONFIRM=1 (optionally SNOW_CONN=<connection>)."; \
+		exit 2; \
+	fi
+	@for f in sql/ops/*.sql; do echo "== applying $$f =="; $(SNOW) -f $$f || exit 1; done
+	@echo "Ops ready. A compute pool with a LIVE node keeps the old event table:"
+	@echo "suspend DLT_POOL and DLT_DEV_POOL, then run a pipeline to verify."
 
 # Per-source DDL: two databases, an external access integration and a secret. Applied
 # separately from setup-base on purpose, because none of it is shared. See

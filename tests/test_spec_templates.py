@@ -131,6 +131,56 @@ def test_prod_template_takes_its_database_from_the_registry() -> None:
     assert "DLT_PROD_DB" not in body
 
 
+# The three job templates. cdc_service is a long-running service, not a batch job, and
+# the observability layer filters on snow.service.type = 'Job', so it is out of scope.
+BATCH_TEMPLATES = (
+    "dlt_job.tmpl.yaml",
+    "dlt_dev_job.tmpl.yaml",
+    "dlt_dev_job_nosecret.tmpl.yaml",
+)
+
+METRIC_GROUPS = {"system", "system_limits", "status", "network", "storage"}
+
+
+@pytest.mark.parametrize("name", BATCH_TEMPLATES)
+def test_platform_monitor_is_a_sibling_of_containers(name: str) -> None:
+    """platformMonitor must sit at spec level, NOT inside a container.
+
+    This is the failure mode worth a test of its own, because every other check passes
+    when it is wrong. Nested under a container the document is still valid YAML, the
+    spec still has a `containers` key, `test_template_is_valid_yaml_once_rendered`
+    still passes, and Snowflake accepts the spec without complaint. The only symptom is
+    that no metric ever arrives, which surfaces days later as NULL resource columns in
+    the observability layer, looking like a collection bug rather than an indentation
+    one.
+
+    Asserted on the PARSED document rather than the text, so indentation is what is
+    actually being tested. A text search for "platformMonitor" would pass either way.
+    """
+    values = {var: f"VALUE_{var.upper()}" for var in EXPECTED[name]}
+    spec = yaml.safe_load(
+        Environment().from_string(_source(name)).render(**values)
+    )["spec"]
+
+    assert "platformMonitor" in spec, (
+        f"{name} has no spec-level platformMonitor, so this job collects no metrics. "
+        "Container logs arrive without configuration; metrics do not."
+    )
+
+    for container in spec.get("containers") or []:
+        assert "platformMonitor" not in container, (
+            f"{name} nests platformMonitor inside container {container.get('name')!r}. "
+            "It must be a sibling of `containers` at two spaces. Nested, it is valid "
+            "YAML that silently collects nothing."
+        )
+
+    groups = set(spec["platformMonitor"]["metricConfig"]["groups"])
+    assert groups == METRIC_GROUPS, (
+        f"{name} requests {sorted(groups)}, expected {sorted(METRIC_GROUPS)}. "
+        "Adding a group later means re-applying the whole fleet, so they are all on."
+    )
+
+
 def test_the_regex_and_jinja_agree_on_the_prod_template() -> None:
     """The actual trade being made: regex substitution must equal Jinja's result."""
     from deploy.tasks.generate_tasks import render_spec  # noqa: PLC0415

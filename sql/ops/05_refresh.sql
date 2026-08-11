@@ -497,13 +497,15 @@ BEGIN
   -- EXECUTE IMMEDIATE because the database name is composed per iteration
   -- because the database name is composed per iteration.
   --
-  -- THE JOIN IS A TIME WINDOW, still the weakest link: _DLT_RUNS carries no
-  -- query id, so a row matches by pipeline name + finished-inside-the-window.
-  -- The QUALIFY is NOT optional here: the old view tolerated a double-match as
-  -- an extra row; a MERGE source with two rows per QUERY_ID throws "Duplicate
-  -- row detected" and fails the whole refresh.
+  -- HOW A RUN ROW IS MATCHED TO ITS TASK RUN. Two arms, mutually exclusive:
+  -- SERVICE_NAME equality where both sides have it, and the timestamp window
+  -- otherwise. See the comment at the join itself for why both exist.
   --
-  -- Two different history boundaries, still: DLT_RECORD_MISSING guards on THIS
+  -- The QUALIFY is NOT optional. A MERGE source with two rows for one QUERY_ID
+  -- throws "Duplicate row detected" and fails the whole refresh, so a
+  -- double-match is not a tolerable extra row here the way it would be in a view.
+  --
+  -- Two different history boundaries: DLT_RECORD_MISSING guards on THIS
   -- database's MIN(FINISHED_AT), never on the telemetry boundary (they are a
   -- week apart and using the wrong one silently blanks the column).
   -- -------------------------------------------------------------------------
@@ -513,11 +515,12 @@ BEGIN
         'MERGE INTO DLT_DB.OPS.PIPELINE_RUNS p USING ('
      || ' WITH dlt_runs AS ('
      || '   SELECT r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES,'
+     || '          r.SERVICE_NAME,'
      || '          ANY_VALUE(r.ROW_COUNTS) AS ROW_COUNTS,'
      || '          SUM(CASE WHEN f.key = ''_dlt_pipeline_state'' THEN 0 ELSE f.value::number END) AS ROWS_LOADED'
      || '   FROM ' || tgt.STEM || '_PROD_DB.OPS._DLT_RUNS r,'
      || '        LATERAL FLATTEN(input => r.ROW_COUNTS, outer => TRUE) f'
-     || '   GROUP BY r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES'
+     || '   GROUP BY r._DLT_ID, r.PIPELINE, r.STATUS, r.LOAD_ID, r.FINISHED_AT, r.ERROR, r.RESOURCES, r.SERVICE_NAME'
      || ' ),'
      || ' dw AS (SELECT MIN(FINISHED_AT) AS DLT_RUNS_FROM FROM ' || tgt.STEM || '_PROD_DB.OPS._DLT_RUNS)'
      || ' SELECT ''' || tgt.STEM || ''' AS TARGET_DATABASE,'
@@ -539,9 +542,24 @@ BEGIN
      || '   t.TELEMETRY_AVAILABLE, t.CONTAINER_NEVER_STARTED'
      || ' FROM DLT_DB.OPS.TASK_RUNS t'
      || ' CROSS JOIN dw'
+     -- PREFER SERVICE_NAME EQUALITY, FALL BACK TO THE TIME WINDOW.
+     -- The time window is the weakest link in this whole layer: _DLT_RUNS carries
+     -- no query id, so a run matches on pipeline name plus finished-inside-the-
+     -- window, and two runs of the same pipeline finishing close together can
+     -- only be told apart by time. observability.py now stamps
+     -- SNOWFLAKE_SERVICE_NAME onto each row, which is an exact key for the same
+     -- join.
+     --
+     -- Both arms are kept because SERVICE_NAME is NULL for anything that ran
+     -- outside SPCS, and for rows written before it was stamped. The IS NULL
+     -- guards make the two arms mutually exclusive, so a row can never match on
+     -- both and produce a duplicate.
      || ' LEFT JOIN dlt_runs d'
      || '        ON d.PIPELINE = t.PIPELINE'
-     || '       AND d.FINISHED_AT BETWEEN t.RUN_STARTED_AT AND t.RUN_ENDED_AT'
+     || '       AND ( (d.SERVICE_NAME IS NOT NULL AND t.SERVICE_NAME IS NOT NULL'
+     || '              AND d.SERVICE_NAME = t.SERVICE_NAME)'
+     || '          OR ((d.SERVICE_NAME IS NULL OR t.SERVICE_NAME IS NULL)'
+     || '              AND d.FINISHED_AT BETWEEN t.RUN_STARTED_AT AND t.RUN_ENDED_AT) )'
      -- MEMBERSHIP COMES FROM THE REGISTRY, NOT FROM THE PIPELINE NAME.
      -- The reference matched STARTSWITH(t.PIPELINE, '<stem>_'), which assumes a
      -- naming convention where the pipeline name embeds its target database.
