@@ -30,6 +30,22 @@ GRANT USAGE ON DATABASE DLT_PROD_DB TO ROLE DLT_LOADER_ROLE;
 GRANT USAGE ON SCHEMA DLT_PROD_DB.RAW TO ROLE DLT_LOADER_ROLE;
 GRANT USAGE ON SCHEMA DLT_PROD_DB.OPS TO ROLE DLT_LOADER_ROLE;
 
+-- CREATE SCHEMA, and it is not optional.
+--
+-- A pipeline's dataset comes from its registry `dataset_name`, and the RAW schema above
+-- only covers the default. `dataset_name: RAW_SALES` means dlt tries to CREATE SCHEMA
+-- RAW_SALES on its first run, and without this grant every such pipeline dies at
+-- step=load with:
+--
+--   Insufficient privileges to operate on database 'DLT_PROD_DB'. Your primary role
+--   DLT_LOADER_ROLE must have CREATE SCHEMA granted on DATABASE DLT_PROD_DB.
+--
+-- dlt reports that as SchemaUpdateTransientError, which is misleading: retrying cannot
+-- fix a missing privilege. dev/01_dev_db.sql has always granted this so dlt can create
+-- DEV_<user> schemas; prod needs it for exactly the same reason and was missing it, so
+-- no scheduled pipeline using a non-default dataset could ever have succeeded here.
+GRANT CREATE SCHEMA ON DATABASE DLT_PROD_DB TO ROLE DLT_LOADER_ROLE;
+
 -- RAW: dlt creates data tables, views, and internal stages (_dlt_load files).
 GRANT CREATE TABLE ON SCHEMA DLT_PROD_DB.RAW TO ROLE DLT_LOADER_ROLE;
 GRANT CREATE VIEW  ON SCHEMA DLT_PROD_DB.RAW TO ROLE DLT_LOADER_ROLE;

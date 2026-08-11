@@ -26,7 +26,7 @@ account.
 | [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | **written**, apply-tested at Gate 5 |
 | [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | **done** |
 | [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | **done**, one issue open |
-| [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | not started |
+| [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | **done** |
 | [7](#gate-7-ops-dashboard) | ops-dashboard | offline, then live | not started |
 | [8](#gate-8-docs) | Docs | offline | not started |
 | [9](#gate-9-final-sweep) | Final sweep and PR | offline | not started |
@@ -600,7 +600,76 @@ Five checks:
 
 **Pass.** All five.
 
-**Result.** _pending_
+**Result.** Done, 2026-08-11. All five pass against a **successful** production Task
+run of `sample` (68s, `SUCCEEDED`).
+
+| # | Check | Evidence |
+|---|---|---|
+| a | `ROW_COUNTS` is VARIANT | `{"_dlt_pipeline_state": 1, "customers": 5, "orders": 5}` as one VARIANT, not `ROW_COUNTS__*` columns |
+| b | `ERROR`, `RESOURCES`, `PARAMS` exist | all present on first load, plus `SERVICE_NAME` |
+| c | run in `TASK_RUNS` | 4 merged |
+| d | `PIPELINE_RUNS` has `TARGET_DATABASE = 'DLT'` | confirmed, so the inverted filter is right |
+| e | `OUTCOME_DISAGREES = FALSE`, `SERVICE_NAME` set | `JOB_01C651DB010A75DA000DF46B05FDE0EA` |
+
+Beyond the five: `ROWS_LOADED = 10` correctly excludes `_dlt_pipeline_state` from the
+11 counted, `DURATION_S = 68` against `CONTAINER_SPAN_S = 59` yields 9s startup
+overhead, `LOG_LINES = 171`, `TELEMETRY_AVAILABLE = TRUE`.
+
+### Two latent production bugs found, neither related to observability
+
+**1. `CREATE SCHEMA` was missing on `DLT_PROD_DB`.** A pipeline's dataset comes from
+its registry `dataset_name`, and prod only created `RAW` and `OPS`. Any pipeline whose
+dataset is anything else dies at `step=load` with "Your primary role DLT_LOADER_ROLE
+must have CREATE SCHEMA granted on DATABASE DLT_PROD_DB".
+
+`dev/01_dev_db.sql` has always granted this so dlt can create `DEV_<user>` schemas.
+Prod needed it for the same reason and never had it, so **no scheduled pipeline using a
+non-default dataset could ever have succeeded.** Both registry examples that carried a
+schedule would have hit it: `github_issues` targets `RAW_GITHUB` and `sample` targets
+`RAW_SAMPLE`. It stayed hidden because `github_issues` failed on its placeholder token
+first, so the run never reached the load step.
+
+dlt reports it as `SchemaUpdateTransientError`, which is misleading. Retrying cannot
+grant a privilege.
+
+**2. `ops/05` broke on a `_DLT_RUNS` that predates `SERVICE_NAME`.** Committed
+separately. The cause is worth keeping: `_DLT_RUNS` is created by dlt on first run, so
+its column set reflects whichever IMAGE last wrote to it, not what the current code
+declares. Editing `observability.py` without `make image-push` leaves the two out of
+step, which is exactly what happened here.
+
+### A design gap this exposed
+
+`sample` could not be scheduled at all without scaffolding. Validation requires
+`secret`, `env_var` and `external_access` once `schedule` is set, and
+`dlt_job.tmpl.yaml` hardcodes a `secrets:` block, so prod has no credential-free
+variant the way dev has `dlt_dev_job_nosecret.tmpl.yaml`.
+
+The field comment in `models.py` says "All three are optional because `sample` needs
+none of them", and validation then forbids scheduling it. The rule conflates
+"scheduled" with "needs external credentials".
+
+Worked around with placeholder objects (`SAMPLE_NOOP_EAI`, `DLT_DB.OPS.SAMPLE_DUMMY`)
+that the container never reads, and a temporary `schedule` on `sample`. **That
+scaffolding is not a template change and must be reverted.** The real fix is a prod
+nosecret template plus validation that only demands what the pipeline actually needs.
+
+### GitHub removed
+
+`github-registry.yml` and `sql/sources/github/` deleted, and the account objects
+(task, secret, EAI) dropped. Consequences to finish at Gate 8:
+
+- The template now has **no REST API example at all**, which
+  `test_registry_smoke.py` reports honestly as `SKIPPED: no rest_api pipelines in the
+  registry`. For a template whose main use case is API ingestion, that gap needs
+  filling with a credential-free or self-hosted example.
+- README, the three runbooks and three docs-site pages still reference `github_issues`.
+
+### Also missing from the Gate 2 rebuild list
+
+`make dev-spec-upload` and `make setup-source` were both absent and both required:
+the first for `run-spcs`, the second because the registry references an EAI and secret
+that `setup-prod` does not create.
 
 ---
 
