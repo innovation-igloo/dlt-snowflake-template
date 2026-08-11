@@ -21,8 +21,8 @@ account.
 | Gate | What | Runs where | Status |
 |---|---|---|---|
 | [0](#gate-0-tracking-documents) | This file, plus the backlog | offline | **done** |
-| [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | not started |
-| [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | not started |
+| [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | **done** |
+| [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** except `image-push` |
 | [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | not started |
 | [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | not started |
 | [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
@@ -136,7 +136,17 @@ compute pools.
 
 **Pass.** All four return zero rows.
 
-**Result.** _pending_
+**Result.** Done, 2026-08-11. All six objects dropped, all four `SHOW` queries
+return zero rows, `CDC_TARGET` and `CDC_DEMO` both intact, and the account
+`EVENT_TABLE` still reads `CDC_TARGET.PUBLIC.OPENFLOW_EVENTS` at `level = ACCOUNT`
+as expected, since teardown does not touch it.
+
+**The role split was load-bearing, not defensive.** Both `DROP ROLE` statements
+succeeded as `USERADMIN`. Had this run as one SYSADMIN batch, the four object
+drops would have gone through and both role drops would have failed, which is the
+worse-than-starting state described above. Worth noting for the template's own
+docs: the teardown path is the one place the setup scripts' `USE ROLE`
+self-selection does not help, because there are no scripts, just statements.
 
 ---
 
@@ -171,7 +181,45 @@ fix works on a warehouse created from scratch, rather than on one that happened
 to be Gen2 already. Registry has 3 rows. `dlt_task_github_issues` exists and is
 `suspended`.
 
-**Result.** _pending_
+**Result.** 2026-08-11. Everything passes **except `image-push`**, which is
+blocked: the Docker daemon is not running, and Docker Desktop on this machine
+requires a snowflakeinc sign-in. Nothing before Gate 5 needs the image, so
+Gates 3 and 4 proceed; **Gate 5 and Gate 6 cannot start without it**, because
+both run a container.
+
+| Check | Result |
+|---|---|
+| `setup-base` | applied, and **idempotent**: a second run completed with zero errors |
+| `setup-dev` | `DLT_DEV_DB`, `DLT_DEV_POOL`, `DLT_DEV_WH` created |
+| `setup-prod` | `DLT_PROD_DB` (RAW, OPS), `DLT_POOL`, `DLT_WH`, user `DLT_LOADER`. **First time this has ever run on this account.** |
+| Gen2 | `DLT_WH` **and** `DLT_DEV_WH` both `STANDARD_GEN_2`, `generation = 2` |
+| `sync-apply` | 3 pipelines |
+| `tasks-apply` | 1 task, `DLT_TASK_GITHUB_ISSUES`, `suspended`, `USING CRON */30 * * * * UTC` |
+| `image-push` | **blocked**, Docker daemon unreachable |
+
+**Three things this gate established that were previously only reasoned about:**
+
+1. **The `CREATE SERVICE ON SCHEMA DLT_DB.OPS` grant is present on a fresh
+   account.** This is the latent bug that would have failed every scheduled Task
+   on its first fire, because an unnamed job service is created in the
+   *submitting Task's* schema rather than in `DEPLOY`. Confirmed by
+   `SHOW GRANTS ON SCHEMA DLT_DB.OPS`.
+2. **The Gen2 fix works on a warehouse created from scratch.** `DLT_WH` had never
+   existed on this account before this run, so this is not a pre-existing-state
+   artifact.
+3. **All three registry rows have `TARGET_DATABASE = 'DLT'`.** The reference's
+   `WHERE ENABLED AND TARGET_DATABASE <> 'DLT'` would therefore exclude the
+   *entire fleet*, not a placeholder row. The Gate 3 inversion is confirmed
+   necessary by measurement, not inference.
+
+**A risk that resolved itself.** The plan warned at length that the stale
+2026-07-18 image must not be reused. Dropping `DLT_DB` took the image repository
+with it, so `SHOW IMAGES IN IMAGE REPOSITORY DLT_DB.DEPLOY.IMAGES` now returns no
+rows. There is nothing stale left to reuse by accident.
+
+**Also corrected here.** The registry's columns are `NAME` and `DATASET_NAME`,
+not `PIPELINE` and `TARGET_SCHEMA`. `TARGET_DATABASE` does exist, which confirms
+the Gate 3 rename target is the right one.
 
 ---
 
