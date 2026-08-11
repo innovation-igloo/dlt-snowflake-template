@@ -99,7 +99,16 @@ SF_DATABASE ?=
 # trailing spaces (Make keeps whitespace before an inline '#', which corrupts the tag).
 IMAGE       ?= dlt-pipeline:latest
 IMAGE_REPO  := /dlt_db/deploy/images
-SNOW_CLI    := snow $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
+
+# `snow` takes --connection as a SUBCOMMAND option, not a top-level one, so the flag
+# cannot be baked in ahead of the subcommand the way it can for `snow sql` above.
+#   snow --connection X spcs image-registry login   -> "No such option: --connection"
+#   snow spcs image-registry login --connection X   -> works
+# Hence a separate suffix appended at each call site. This fails ONLY when SNOW_CONN
+# is set, which is why it survived: with the default connection the prefix is empty
+# and every one of these commands works.
+SNOW_CLI      := snow
+SNOW_CLI_CONN := $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
 
 DOCS_DIR    := docs/development-gameplan
 
@@ -265,8 +274,8 @@ cdc-service-up: ## Start a continuous CDC service (NAME= KEY_SECRET= SRC_SECRET=
 cdc-service-status: ## Show a CDC service's status + recent logs (make cdc-service-status NAME=orders_cdc)
 	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
 	@$(call hdr,CDC service cdc_$(NAME) status)
-	@$(SNOW_CLI) spcs service status DLT_DB.DEPLOY.cdc_$(NAME) 2>&1 || true
-	@$(SNOW_CLI) spcs service logs DLT_DB.DEPLOY.cdc_$(NAME) --container-name cdc --instance-id 0 --num-lines 50 2>&1 || true
+	@$(SNOW_CLI) spcs service status DLT_DB.DEPLOY.cdc_$(NAME) $(SNOW_CLI_CONN) 2>&1 || true
+	@$(SNOW_CLI) spcs service logs DLT_DB.DEPLOY.cdc_$(NAME) --container-name cdc --instance-id 0 --num-lines 50 $(SNOW_CLI_CONN) 2>&1 || true
 
 cdc-service-down: ## Stop and drop a CDC service (make cdc-service-down NAME=orders_cdc)
 	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
@@ -400,10 +409,10 @@ image-build: ## Build the SPCS image (linux/amd64; Docker required)
 	docker build --platform linux/amd64 --load -f deploy/spcs/Dockerfile -t $(IMAGE) .
 
 image-login: ## Docker-login to the Snowflake image registry via snow
-	$(SNOW_CLI) spcs image-registry login
+	$(SNOW_CLI) spcs image-registry login $(SNOW_CLI_CONN)
 
 image-push: image-build image-login ## Build + push the image to DLT_DB.DEPLOY.IMAGES
-	@host="$$($(SNOW_CLI) spcs image-registry url)"; \
+	@host="$$($(SNOW_CLI) spcs image-registry url $(SNOW_CLI_CONN))"; \
 	  target="$$host$(IMAGE_REPO)/$(IMAGE)"; \
 	  echo "Pushing to $$target"; \
 	  docker tag $(IMAGE) "$$target" && docker push "$$target"

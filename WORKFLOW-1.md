@@ -22,7 +22,7 @@ account.
 |---|---|---|---|
 | [0](#gate-0-tracking-documents) | This file, plus the backlog | offline | **done** |
 | [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | **done** |
-| [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** except `image-push` |
+| [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | **done** |
 | [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | not started |
 | [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | not started |
 | [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
@@ -181,11 +181,8 @@ fix works on a warehouse created from scratch, rather than on one that happened
 to be Gen2 already. Registry has 3 rows. `dlt_task_github_issues` exists and is
 `suspended`.
 
-**Result.** 2026-08-11. Everything passes **except `image-push`**, which is
-blocked: the Docker daemon is not running, and Docker Desktop on this machine
-requires a snowflakeinc sign-in. Nothing before Gate 5 needs the image, so
-Gates 3 and 4 proceed; **Gate 5 and Gate 6 cannot start without it**, because
-both run a container.
+**Result.** Done, 2026-08-11. All checks pass, including `image-push` once
+Docker was started. Gates 5 and 6 are unblocked.
 
 | Check | Result |
 |---|---|
@@ -195,7 +192,7 @@ both run a container.
 | Gen2 | `DLT_WH` **and** `DLT_DEV_WH` both `STANDARD_GEN_2`, `generation = 2` |
 | `sync-apply` | 3 pipelines |
 | `tasks-apply` | 1 task, `DLT_TASK_GITHUB_ISSUES`, `suspended`, `USING CRON */30 * * * * UTC` |
-| `image-push` | **blocked**, Docker daemon unreachable |
+| `image-push` | built `linux/amd64` under QEMU (51s) and pushed. Digest `sha256:d5e219d9...`, tag `latest`. |
 
 **Three things this gate established that were previously only reasoned about:**
 
@@ -220,6 +217,40 @@ rows. There is nothing stale left to reuse by accident.
 **Also corrected here.** The registry's columns are `NAME` and `DATASET_NAME`,
 not `PIPELINE` and `TARGET_SCHEMA`. `TARGET_DATABASE` does exist, which confirms
 the Gate 3 rename target is the right one.
+
+### A real template bug, found by running the rebuild rather than reading it
+
+`make image-push SNOW_CONN=<name>` failed with `No such option: --connection`.
+
+`snow` accepts `--connection` as a **subcommand** option, not a top-level one.
+`SNOW_CLI` baked the flag in ahead of the subcommand:
+
+```
+snow --connection X spcs image-registry login   -> No such option: --connection
+snow spcs image-registry login --connection X   -> works
+```
+
+This is safe to bake in for `SNOW`, `SNOW_LOADER` and `SNOW_DEV`, because those
+already contain `sql`, so the flag lands after a subcommand. `SNOW_CLI` is the one
+variable whose subcommand comes later, at the call site.
+
+**Why it survived until now:** the flag is only emitted when `SNOW_CONN` is set.
+With the default connection the prefix expands to nothing and every affected
+command works, so a developer on one account never sees it. Four call sites were
+broken: `image-login`, `image-push`, `cdc-status` and `cdc-logs`.
+
+Fixed by splitting the variable, so the flag is appended at each call site:
+
+```make
+SNOW_CLI      := snow
+SNOW_CLI_CONN := $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
+```
+
+Worth noting what this says about the test suite: `SNOW_CONN` is documented in
+all three runbooks as the way to target a specific account, and nothing checked
+that the documented flag actually works with the commands it is documented
+against. That is a gap of the same shape as the docs-drift gap found in the
+previous port.
 
 ---
 
