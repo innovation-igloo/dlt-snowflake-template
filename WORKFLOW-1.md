@@ -1,0 +1,477 @@
+# WORKFLOW-1: observability and ops layer
+
+The gated record for one piece of work: porting the materialized observability
+layer and the ops dashboard into this template, on a demo account that had a
+stale, half-finished install of the template on it.
+
+Each gate has a **Scope**, a **Test**, a **Pass** condition and a **Result**.
+A gate is not done because the code is written. It is done when its test passes
+and the result is written down. Gates that touch the account are marked
+**human** and are not run by an agent.
+
+Read this top to bottom if you are picking the work up cold. The
+[decision log](#decision-log) explains why the shape is what it is, and
+[rollback](#rollback) says how to get back out of each step that changes the
+account.
+
+---
+
+## Status
+
+| Gate | What | Runs where | Status |
+|---|---|---|---|
+| [0](#gate-0-tracking-documents) | This file, plus the backlog | offline | **done** |
+| [1](#gate-1-teardown-human) | Teardown the stale install | account, **human** | not started |
+| [2](#gate-2-rebuild-human) | Rebuild from the current template | account, **human** | not started |
+| [3](#gate-3-the-eight-ops-sql-files) | `sql/ops/01`-`08` | offline | not started |
+| [4](#gate-4-spec-templates-make-target-observabilitypy) | Spec templates, `setup-ops`, `observability.py` | offline | not started |
+| [5](#gate-5-apply-ops-and-take-the-event-table-binding-human) | Apply ops, take the event-table binding | account, **human** | not started |
+| [6](#gate-6-pipeline_runs-correctness-human) | `PIPELINE_RUNS` correctness | account, **human** | not started |
+| [7](#gate-7-ops-dashboard) | ops-dashboard | offline, then live | not started |
+| [8](#gate-8-docs) | Docs | offline | not started |
+| [9](#gate-9-final-sweep) | Final sweep and PR | offline | not started |
+
+**Baseline:** `make test` is 143 tests green before Gate 0 starts. Every offline
+gate must leave it green, and most gates add to it.
+
+---
+
+## Gate 0: tracking documents
+
+**Scope.** This file, tracked. `BACKLOG.html`, gitignored, holding deferred work
+with the reasoning behind each deferral. Delete `BACK-LOG.md` and migrate its one
+item. Gitignore `.docs/OPS-PORT.md`, which is currently untracked *and* unignored,
+so it shows up in every `git status` and is one `git add .` away from being
+committed with source-project references in it.
+
+**Test.** `make test`; `git check-ignore -v BACKLOG.html .docs/OPS-PORT.md`;
+open the HTML from disk with the network disabled.
+
+**Pass.** 143 green. Both paths resolve to a `.gitignore` line. The HTML renders
+with no console errors and issues no network requests.
+
+**Deliberately NOT done here.** `WORKFLOW-1.md` is *not* added to the `DOCS`
+tuple in `tests/test_docs.py` until [Gate 8](#gate-8-docs). That test asserts
+every `make` target named in a doc exists, and this file names `make setup-ops`,
+which does not exist until [Gate 4](#gate-4-spec-templates-make-target-observabilitypy).
+Adding it now turns the suite red for eight gates.
+
+**Result.** Done, 2026-08-11.
+
+- 143 tests green, `make lint` clean.
+- `git check-ignore -v` resolves both: `BACKLOG.html` to `.gitignore:37`,
+  `.docs/OPS-PORT.md` to `.gitignore:45`. `git status` is now clean of both,
+  where `.docs/OPS-PORT.md` was previously untracked and unignored.
+- `BACKLOG.html` holds four items, not the three originally planned. The fourth
+  is the helper-function telemetry path, which came out of verifying the
+  event-table docs and is the largest open question about this design.
+- Self-containment verified **statically**, which is conclusive: zero external
+  references of any kind, and the only `<script>` is the non-executable
+  `application/json` metadata block, so the page has no capability to issue a
+  request. A browser check confirmed rendering and reported a clean console, but
+  could not verify the network side, because its monitor does not instrument
+  `file://` loads and reported zero requests even for the document itself.
+
+**Two things this gate got wrong, worth recording:**
+
+1. The plan said `AGENTS.md` referenced `BACK-LOG.md` and needed updating. It
+   never did. Only `.gitignore` mentioned it, on the entry itself and in one
+   comment.
+2. `test_no_dead_dotted_module_paths` failed on the first run, on **this file**:
+   the Gate 2 prerequisite named a module deleted in the package split. Reworded
+   rather than exempted, because the test is right that a doc should not name a
+   module that does not exist. That test was added in the previous port after a
+   weaker version of it let exactly this class of error through, so it earning
+   its place immediately is the intended outcome.
+
+---
+
+## Gate 1: teardown (human)
+
+**Scope.** The account had `setup-base` and `setup-dev` run on 2026-07-18 and
+`setup-prod` never run, so it is neither clean nor complete. Rather than
+reconcile a half-state, drop it and rebuild.
+
+```sql
+DROP DATABASE DLT_DB;            -- first: job services live in DEPLOY
+DROP DATABASE DLT_DEV_DB;
+DROP COMPUTE POOL DLT_DEV_POOL;
+DROP WAREHOUSE DLT_DEV_WH;
+DROP ROLE DLT_DEV_ROLE;
+DROP ROLE DLT_LOADER_ROLE;
+```
+
+Exactly those six. `DLT_DB` goes first because job services live in its `DEPLOY`
+schema and dropping the database cleans them up with it.
+
+**Left alone on purpose:**
+
+- `DLT_DEV_SAMPLE`: a Snowflake-managed `SNOWFLAKE_SERVICE` identity created
+  automatically for the `dlt_dev_sample` service. Not ours to drop; it goes when
+  its service does.
+- `CDC_TARGET`: ACCOUNTADMIN-owned, backs an unrelated Openflow demo. It is
+  also the current account event table, which matters at
+  [Gate 5](#gate-5-apply-ops-and-take-the-event-table-binding-human).
+- `CDC_DEMO`: SYSADMIN-owned, unrelated to either.
+
+**Test.** `SHOW DATABASES LIKE 'DLT%'`, and the same for roles, warehouses,
+compute pools.
+
+**Pass.** All four return zero rows.
+
+**Result.** _pending_
+
+---
+
+## Gate 2: rebuild (human)
+
+**Scope.** `make setup-base`, `setup-dev`, `setup-prod`, `sync-apply`,
+`image-push`, `tasks-apply`. This is also the first real end-to-end test of the
+template as a first-run experience, which is the thing customers actually hit
+and the thing that has never been exercised on a clean account.
+
+**Two prerequisites, stated up front because both have bitten before:**
+
+1. `image-push` needs Docker, and Docker Desktop on this machine requires a
+   snowflakeinc sign-in. If that blocks, `deploy.yml`'s `build-image` job is the
+   fallback.
+2. **The image already in the repo must not be reused.** It was pushed
+   2026-07-18, before the package split, so it has the old flat module layout
+   baked in and would run against a registry schema it does not understand.
+   Rebuild it.
+
+**Test.** Object inventory, plus:
+
+```sql
+SHOW WAREHOUSES LIKE 'DLT%';     -- resource_constraint, not type
+SELECT COUNT(*) FROM DLT_DB.OPS.PIPELINE_REGISTRY;
+SHOW TASKS IN SCHEMA DLT_DB.OPS;
+```
+
+**Pass.** All objects present. **Both** `DLT_WH` and `DLT_DEV_WH` report
+`resource_constraint = STANDARD_GEN_2`. This is the gate that proves the Gen2
+fix works on a warehouse created from scratch, rather than on one that happened
+to be Gen2 already. Registry has 3 rows. `dlt_task_github_issues` exists and is
+`suspended`.
+
+**Result.** _pending_
+
+---
+
+## Gate 3: the eight ops SQL files
+
+**Scope.** Eight files, offline. The reference implementation is one 810-line
+file; this splits the reviewable periphery away from the one large procedure.
+The split does not shrink the procedure and does not pretend to. See
+[the backlog](#backlog) for that.
+
+| File | Contents | Approx |
+|---|---|---|
+| `01_event_table.sql` | `DLT_OPS_WH`, `DLT_EVENTS`, change tracking, grants, the binding | 90 |
+| `02_log_lines.sql` | `LOG_LINES` + `STREAM_OBS_LOGS` + view | 80 |
+| `03_metrics.sql` | `METRIC_SAMPLES` + `STREAM_OBS_METRICS` + view | 80 |
+| `04_run_tables.sql` | `TASK_RUNS`, `PIPELINE_RUNS`, `V_TASK_RUNS`, grants | 175 |
+| `05_refresh.sql` | `SP_OBS_REFRESH`, `SP_OBS_SWEEP` | 620 |
+| `06_refresh_tasks.sql` | `OBS_REFRESH` (triggered), `OBS_REFRESH_SWEEP` | 60 |
+| `07_retention.sql` | Three retention objects | 90 |
+| `08_cost_tags.sql` | `COST_CENTER` on warehouses, pools, event table, tasks | 60 |
+
+**Invariants that must survive the port.** Each of these is load-bearing and
+each one fails *silently* if dropped:
+
+- `APPEND_ONLY = TRUE` on both streams. A standard stream sees every weekly
+  retention `DELETE` and re-fires the refresh to process nothing.
+- `CONVERT_TIMEZONE('UTC', ...)::TIMESTAMP_NTZ` on the join. The event table
+  holds NTZ-as-UTC; `TASK_HISTORY` is LTZ. Without the conversion every row
+  reports telemetry-unavailable and looks like a collection failure.
+- `RESULT_LIMIT => 10000` on `TASK_HISTORY`. The default is 100 and truncates.
+- Both `QUALIFY` clauses, inside their CTEs.
+- POSIX ERE only. Snowflake has no `(?:...)`; bracket classes are `[|]`, `[[]`,
+  `[]]`.
+- Retention object names must not match `DLT_TASK_%`, or they are picked up as
+  phantom pipelines by the very layer they support.
+
+**Two corrections to the reference:**
+
+- **Invert the filter.** It reads `WHERE ENABLED AND TARGET_DATABASE <> 'DLT'`,
+  which in this template excludes the only real target instead of excluding a
+  placeholder.
+- **Rename `SPORT` to `TARGET_DATABASE`**, matching the registry column it is
+  read from.
+
+**Also decide here.** `logExporters.eventTableConfig.logLevel` for the three
+spec templates (`INFO` default, or `ERROR` to cut volume), and document the
+ingest limits (1 MB/s per node for logs, 1 MB/s per node for metrics and traces
+combined, 16 KiB maximum log record) so that a truncated line is diagnosed as a
+limit rather than as a parser bug.
+
+**Test.** `snowflake_sql_execute` with `only_compile` per file, then `make test`.
+
+**Pass.** Eight files compile. `PIPELINE_RUNS` has `TARGET_DATABASE` and no
+`SPORT`. No ops task name matches `DLT_TASK_%`. Every `ops/NN` cross-reference
+in a comment points at a file that exists.
+
+**Result.** _pending_
+
+---
+
+## Gate 4: spec templates, make target, observability.py
+
+**Scope.**
+
+- `platformMonitor:` at **2-space indent, a sibling of `containers:`**, placed
+  immediately after `spec:` in all three batch templates. Uniform placement
+  matters: appending instead would require a dedent from 8 to 2 in
+  `dlt_dev_job_nosecret.tmpl.yaml`, which is exactly the edit that is easy to
+  get wrong and hard to see in review.
+- `make setup-ops` under `##@ Snowflake setup`, `CONFIRM=1` guarded, globbing
+  `sql/ops/*.sql`, using `$(SNOW)` because the DDL files self-select their role.
+  Add to `.PHONY`.
+- `observability.py`: fix the wrong module docstring, stamp
+  `SNOWFLAKE_SERVICE_NAME` onto each row, document the per-database
+  fragmentation, and **guarantee every declared column exists on the first
+  load** (see [the first-load problem](#the-first-load-problem)).
+- `05_refresh.sql`'s join prefers `SERVICE_NAME` equality where present and
+  falls back to the time window.
+
+**Constraint.** Do not put the literal `DLT_PROD_DB` in `dlt_job.tmpl.yaml`
+outside a whole-line comment, or
+`test_prod_template_takes_its_database_from_the_registry` fails.
+
+**New test.** `platformMonitor` is a sibling of `containers`, not nested inside
+it. Nothing checks nesting today, and a mis-nested block still parses as valid
+YAML and still has a `containers` key, so the current suite would pass it
+happily and the metrics would simply never arrive.
+
+**Test.** `make lint && make test && make emit`.
+
+**Pass.** Green. `build/tasks.sql` contains `platformMonitor` within the inlined
+spec. The new nesting test fails when the block is deliberately mis-indented.
+Verify the test can actually fail before trusting it.
+
+**Result.** _pending_
+
+---
+
+## Gate 5: apply ops and take the event-table binding (human)
+
+**Scope.** `make setup-ops CONFIRM=1`, then take the account event-table
+binding, then prove telemetry lands.
+
+**This gate has an external consequence.** See
+[the event-table decision](#why-the-account-event-table-binding). The account's
+`EVENT_TABLE` currently points at `CDC_TARGET.PUBLIC.OPENFLOW_EVENTS`. Taking it
+stops that demo's telemetry.
+
+**Order matters.** A compute-pool node resolves its event table when the **node**
+starts, not when the service starts. Re-running a job on a warm node writes to
+the old table and looks like the binding silently failed:
+
+1. `make setup-ops CONFIRM=1`
+2. `SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT` reads
+   `DLT_DB.OPS.DLT_EVENTS` at `level = ACCOUNT`
+3. Suspend `DLT_DEV_POOL` and `DLT_POOL` so their nodes rebind on next start
+4. `make run-spcs NAME=sample`
+
+**Test.** Row counts in `LOG_LINES` and `METRIC_SAMPLES`; `MAX(TIMESTAMP)` in
+`OPENFLOW_EVENTS` before and after.
+
+**Pass.** Rows in both tables. `OPENFLOW_EVENTS` stops advancing. Expect exactly
+one straddling run split across the two tables at the cutover; that is correct,
+not a bug.
+
+**Also settle here, cheaply.** Whether `container.state.last.finished.exitcode`
+is emitted at all. The reference asserts no container exit code exists anywhere
+and regex-parses `EXIT_STATUS` out of `TASK_HISTORY.ERROR_MESSAGE` instead. The
+docs list that metric in the `status` group, but qualify it with "if a container
+has restarted previously", so the reference may have measured a real absence
+rather than a documentation error. One query answers it, and if the metric is
+there it is a better source than a regex over an error string.
+
+**Result.** _pending_
+
+---
+
+## Gate 6: `PIPELINE_RUNS` correctness (human)
+
+**Scope.** Three risks converge on this gate, so it is worth running
+deliberately rather than assuming Gate 5 covered it.
+
+`EXECUTE TASK DLT_DB.OPS.dlt_task_github_issues`. This works while the task is
+suspended, so there is no need to resume a schedule to test it.
+
+Five checks:
+
+| # | Check | Why it can fail |
+|---|---|---|
+| a | `ROW_COUNTS` is a **VARIANT** | dlt normalizes a dict into `ROW_COUNTS__<resource>` child columns unless the column is typed `json` |
+| b | `ERROR`, `RESOURCES`, `PARAMS` exist | [the first-load problem](#the-first-load-problem) |
+| c | The run appears in `TASK_RUNS` | telemetry join, timezone conversion |
+| d | It appears in `PIPELINE_RUNS` with `TARGET_DATABASE = 'DLT'` | proves the inverted filter |
+| e | `OUTCOME_DISAGREES = FALSE`, `SERVICE_NAME` populated | proves the equality join is in use, not the fallback |
+
+**Pass.** All five.
+
+**Result.** _pending_
+
+---
+
+## Gate 7: ops-dashboard
+
+**Scope.** Port the app, strip dbt, genericize. Delete 8 dbt files; edit 8 more
+(routes, client, types, `TopBar` nav, four `Fleet.tsx` blocks, `datasource.py`,
+`main.py` plus 2 helpers, the CSS section). Genericize the connection default,
+the brand string, the `registry.json` / `runs.json` fixtures, and the assertions
+in 5 test files that hardcode the source project's domain. Fix 12 stale
+`V_PIPELINE_RUNS` comments describing an object the code no longer queries.
+
+**Expected, not a bug.** `registry.py` filters `SCHEDULE IS NOT NULL` and only
+`github_issues` is scheduled, so the dashboard shows **one** pipeline.
+
+**Test.** `make -C ops-dashboard test && make -C ops-dashboard lint`, then a live
+run.
+
+**Pass.** Green in fixture mode with no Snowflake connector import at all, which
+is what makes the suite runnable in CI. Then all five pages render against the
+live account with the Gate 6 run visible.
+
+**Result.** _pending_
+
+---
+
+## Gate 8: docs
+
+**Scope.** Replace, do not append. The docs site currently contains three
+queries that match zero rows, and a reader cannot tell that from looking:
+
+| Location | Problem |
+|---|---|
+| `SpcsTab.tsx:14,38,49` | pins `snow.service.name = 'DLT_LOADER_JOB'`; prod job services are **unnamed**, so the real value is `JOB_<uuid>` |
+| `MultiPipelineTab.tsx:24` | reads `ops.raw._dlt_runs`, which does not exist |
+| `MultiPipelineTab.tsx:46` | `LIKE 'DLT_JOB_%'`, which matches neither the dev nor the prod naming |
+
+Then README, `MAKE-COMMANDS-PROD.md`, `AGENTS.md`, and **now** add
+`WORKFLOW-1.md` to the `DOCS` tuple in `tests/test_docs.py`.
+
+**Test.** `make test`, plus `make plan` twice for byte-identical output.
+
+**Pass.** Green with this file under docs-drift enforcement. Every `make` target
+named in this file exists.
+
+**Result.** _pending_
+
+---
+
+## Gate 9: final sweep
+
+**Scope.** Run the suite from the repo root, from `tests/`, and from an
+unrelated working directory. dlt resolves `.dlt/` relative to cwd and caches
+its run context on first use, so a cwd-coupled test passes from one directory
+and fails from another. Grep for source-project references and stale module
+paths. Commit layered by concern, then open the PR.
+
+**Pass.** Green from all three directories. `make plan` byte-identical across
+runs. No stale references.
+
+**Result.** _pending_
+
+---
+
+## Decision log
+
+### Why materialized, not views
+
+The build guide specifies views over the event table. The reference
+implementation it was written against has since moved to streams plus a
+triggered task writing real tables, and measured its reason: the view path cost
+4.6 to 6.0 seconds per dashboard page load, because every page re-parsed raw
+telemetry. Materializing moves that work to once per arriving batch. The guide
+is stale; the code is the specification.
+
+### Why the account event-table binding
+
+SPCS honours **only** the account-level `EVENT_TABLE` parameter. This was
+initially a measured claim in the reference, and initially suspect: the
+reference also documents that a node binds its event table at node start, which
+would produce the same observation on a warm node regardless of whether a
+database-level binding works. The documentation settles it independently. Every
+SPCS telemetry path (container logs, platform metrics, platform events,
+application metrics and traces) is documented against "the event table
+configured for your account", each with `SHOW PARAMETERS ... IN ACCOUNT`. The
+decisive detail is that the same page **explicitly documents** schema, database
+and account inheritance for `LOG_EVENT_LEVEL` and says nothing of the kind for
+`EVENT_TABLE`. Snowflake documents inheritance where it exists.
+
+Two alternatives avoid touching the account, and both were rejected for the same
+structural reason rather than on preference:
+
+1. **Read the existing account event table** with a `SELECT` grant.
+2. **The `!SPCS_GET_LOGS` / `!SPCS_GET_METRICS` / `!SPCS_GET_EVENTS` helper
+   table functions**, which need only `MONITOR` on the service and explicitly
+   "do not need access to the entire event table".
+
+Both force the views design back. A stream requires `CHANGE_TRACKING` on its
+source, which cannot be set on a table you do not own, and no stream can sit on
+a table function at all. **Materialization requires an event table you control.**
+
+This is worth knowing rather than re-deriving, because the helper-function path
+is genuinely the better answer for an adopter on a shared or governed account
+where `ALTER ACCOUNT` is not available. That tradeoff is recorded in
+`01_event_table.sql` and in [the backlog](#backlog).
+
+### The first-load problem
+
+dlt does not create a column that receives no data. On a healthy first run,
+`ERROR`, `RESOURCES` and `PARAMS` do not exist in `_DLT_RUNS` at all, and the
+reference's `PIPELINE_RUNS` merge selects two of them. The reference never hit
+this because its account failed early, so the columns existed from the start.
+
+**A template must not ship an observability layer that only works after its
+first failure.** Gate 4 guarantees the declared columns exist on the first load;
+Gate 6 verifies it against a genuinely fresh database.
+
+The same mechanism explains why `ROW_COUNTS` needs to be typed `json`
+explicitly: left inferred, a dict normalizes into one child column per resource,
+so the schema changes shape depending on which resources ran.
+
+### What was checked and turned out to be wrong
+
+- **`finished_at` needs a retype.** It does not. `INFORMATION_SCHEMA.COLUMNS`
+  reports `TIMESTAMP_TZ`; dlt inferred it from the ISO string. Dropped from
+  scope as a no-op. Only checking the live account caught this.
+- **Routing `setup-source` through a role-scoped `snow` invocation fixes its
+  ACCOUNTADMIN/SYSADMIN span.** It cannot. The DDL files self-select with
+  `USE ROLE`, so the unscoped invocation is already correct.
+
+---
+
+## Rollback
+
+| Gate | To undo |
+|---|---|
+| 0 | `git checkout .gitignore`, `rm WORKFLOW-1.md BACKLOG.html`, restore `BACK-LOG.md` from git |
+| 1 | `UNDROP DATABASE` for both, within the retention window. Roles, warehouse and pool must be recreated by re-running setup. |
+| 2 | Re-run [Gate 1](#gate-1-teardown-human) |
+| 3-4 | Offline only; `git checkout` |
+| 5 | `ALTER ACCOUNT SET EVENT_TABLE = CDC_TARGET.PUBLIC.OPENFLOW_EVENTS;` then suspend both pools so nodes rebind |
+| 6 | Nothing to undo; read-only plus one task execution |
+| 7-9 | Offline only; `git checkout` |
+
+**The one irreversible-in-practice step** is the window between Gate 5 and its
+rollback: anything reading `OPENFLOW_EVENTS` is blind for that period, and the
+telemetry generated during it lands in `DLT_EVENTS` instead. Confirm the Openflow
+demo is finished with before starting Gate 5, not after.
+
+---
+
+## Backlog
+
+Deferred work lives in `BACKLOG.html` at the repo root, which is gitignored. It
+currently holds:
+
+- A Docker-based PR gate, so that a PR verifies the image builds and runs.
+- Decomposing `SP_OBS_REFRESH`, with its precondition and the stream-drain risk.
+- Platform events as a structured alternative to parsing log text.
+- The helper-function telemetry path, for accounts where `ALTER ACCOUNT` is not
+  available. This is the largest open question about the design rather than a
+  tidy-up, so it is worth reading before extending the ops layer further.
