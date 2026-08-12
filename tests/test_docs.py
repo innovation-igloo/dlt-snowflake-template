@@ -19,6 +19,10 @@ DOCS = (
     "MAKE-COMMANDS.md",
     "MAKE-COMMANDS-SPCS.md",
     "MAKE-COMMANDS-PROD.md",
+    # A gate record is exactly the kind of document that rots: it names targets and
+    # files as they were at the time of writing. Enforced for the same reason as the
+    # runbooks.
+    "WORKFLOW-1.md",
 )
 
 
@@ -29,9 +33,32 @@ def make_targets() -> set[str]:
     return targets
 
 
+_MAKE_CALL = re.compile(r"\bmake\s+([a-z][a-z0-9-]*)")
+_FENCE = re.compile(r"```.*?```", re.S)
+_INLINE = re.compile(r"`[^`\n]+`")
+
+
+def _documented_make_targets(text: str) -> set[str]:
+    """Make targets named inside code regions: fenced blocks and inline spans.
+
+    Scanning the whole document instead would pick up `make` as an ordinary English
+    verb. In a narrative document that is most of the matches: WORKFLOW-1.md alone
+    yields "make target", "make the" and "make this". The docs-site check above hit the
+    same problem in JSX and solved it the same way.
+
+    Extracting the code regions first, rather than tightening the pattern, is what keeps
+    this from losing real references. Two live examples that a stricter single regex
+    misses: `eval "$(make snow-env CONN=my-conn)"` is mid-line inside a fence, and
+    `make lint && make test && make emit` puts three calls in one inline span. Measured
+    across all of DOCS, this finds every target the loose pattern does and no prose.
+    """
+    regions = "\n".join(_FENCE.findall(text) + _INLINE.findall(text))
+    return set(_MAKE_CALL.findall(regions))
+
+
 @pytest.mark.parametrize("doc", DOCS)
 def test_documented_make_targets_exist(doc: str, make_targets: set[str]) -> None:
-    referenced = set(re.findall(r"\bmake\s+([a-z][a-z0-9-]*)", (ROOT / doc).read_text()))
+    referenced = _documented_make_targets((ROOT / doc).read_text())
     missing = sorted(referenced - make_targets)
     assert not missing, (
         f"{doc} documents make target(s) that do not exist: {missing}. "

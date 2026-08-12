@@ -578,7 +578,51 @@ has restarted previously", so the reference may have measured a real absence
 rather than a documentation error. One query answers it, and if the metric is
 there it is a better source than a regex over an error string.
 
-**Result.** _in progress_
+**Result.** Done. 147 passed, 1 skipped, up from 145 because this file adds two
+parametrised cases to the docs suite.
+
+The three zero-row queries are replaced and each one was re-run against the live
+account rather than eyeballed: 770 rows, 6 rows, and real fleet output where all
+three previously returned nothing. Details are in the Gate 8a notes above, along
+with the two extra dead filters found while fixing them (`snow.executable.type =
+'spcs'` matches nothing because the attribute is null for SPCS containers, and
+`snow.service.type` arrives as `Job` on LOG and METRIC rows but `JOB` on EVENT
+rows, so equality on it is a trap).
+
+`github_issues` is gone from the six template docs. It was replaced with `my_api`
+as an explicitly labelled placeholder rather than deleted, because several passages
+were teaching the credential and EAI binding and there is no `rest_api` pipeline in
+the template to teach it with. Each such passage now says so. Left alone in
+`.docs/`, which is vendored dlt documentation where `github_issues` is upstream's
+own example.
+
+`setup-ops` was missing from the README setup sequence entirely, so an adopter
+following it never learned the observability layer exists. Added as step 4 with the
+account-rebinding warning inline, and the "or run the files directly" line now
+lists `sql/ops`. `dev-spec-upload` turned out to be documented already, in the
+develop-in-Snowflake sequence and in `MAKE-COMMANDS-SPCS.md`, so the earlier note
+claiming it was absent was wrong.
+
+**This file is now under docs-drift enforcement, which immediately failed.** Adding
+it to `DOCS` put it under `test_documented_make_targets_exist`, whose pattern was
+`\bmake\s+([a-z-]+)` over the whole document. That is fine for command-oriented
+runbooks and wrong for a narrative one: it flagged the ordinary English phrases
+"make target", "make the" and "make this" as command references.
+
+That is not hypothetical prose, incidentally. Writing this very paragraph tripped
+the check a second time, because the three phrases were quoted in backticks, which
+is indistinguishable from a real command. They are in plain quotes above for that
+reason.
+
+Fixed by extracting code regions first, fenced blocks and inline spans, then
+matching inside them. Tightening the pattern instead would have silently lost real
+references, and two live cases prove it: `eval "$(make snow-env CONN=my-conn)"` is
+mid-line inside a fence, and `make lint && make test && make emit` puts three calls
+in one inline span, so a non-greedy single regex sees only the first. Measured
+across all six docs, code-region extraction finds every target the loose pattern
+found and zero prose. The docs-site check above had already hit this exact problem
+in JSX and solved it the same way, which is the precedent followed here. Confirmed
+the test still fails on an invented target afterwards.
 
 ### Interlude: structured container logs
 

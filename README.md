@@ -111,9 +111,25 @@ make setup-dev  CONFIRM=1     # sql/dev/*   -> DLT_DEV_DB, DLT_DEV_POOL, DLT_DEV
 # 3. Production (later, tailor sql/prod/* to the customer first): scheduled Tasks -> DLT_PROD_DB.RAW
 make setup-prod CONFIRM=1     # sql/prod/01_prod_db, 02_compute, 03_service_user
 #   optional, edit placeholders first: sql/prod/03b_service_user_oidc.sql (keyless CI/CD)
+
+# 4. Observability (optional, and it changes account state): parsed logs, metrics
+#    and a run history for every pipeline. See the sql/ops/01_event_table.sql header.
+make setup-ops  CONFIRM=1     # sql/ops/*   -> DLT_OPS_WH, DLT_EVENTS, run tables, refresh task
 ```
 
-Or run the files under `sql/base`, `sql/dev`, `sql/prod` directly in Snowsight in
+> **`setup-ops` rebinds the account event table.** An account has exactly one, so
+> `ALTER ACCOUNT SET EVENT_TABLE` silently stops whatever was reading the previous one.
+> Check what you would be replacing before running it:
+>
+> ```bash
+> snow sql -q "SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT;"
+> ```
+>
+> The target refuses to run without `CONFIRM=1` and prints the same warning. Skip this
+> step entirely if you only want pipelines; nothing else in the template depends on it,
+> except `ops-dashboard/`, which reads the objects it creates.
+
+Or run the files under `sql/base`, `sql/dev`, `sql/prod`, `sql/ops` directly in Snowsight in
 filename order.
 
 Each script switches to the least-privilege admin role it needs (`USE ROLE`): roles and
