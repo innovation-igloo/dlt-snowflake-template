@@ -6,8 +6,8 @@ read from that single source of truth.
 
 **What you get**
 
-- Multiple pipelines (SQL Database, REST API, …) sharing one SPCS compute pool (`DLT_POOL`)
-  and one Gen2 multi-cluster warehouse (`DLT_WH`).
+- Pipelines of any supported source type (SQL Database, REST API, in-code sample) sharing one
+  SPCS compute pool (`DLT_POOL`) and one Gen2 multi-cluster warehouse (`DLT_WH`).
 - Structured logs via `snowflake.telemetry` — every run is visible in your Snowflake event table.
 - A control table (`DLT_DB.OPS._DLT_RUNS`) for run-level observability without external tooling.
 - Full docs under `docs/development-gameplan/`.
@@ -32,8 +32,8 @@ cp .dlt/secrets.toml.example .dlt/secrets.toml
 $EDITOR .dlt/secrets.toml
 ```
 
-Review the shipped registries — `pipelines/api_batch/registries/` (`github_issues`, `sample`) and
-`pipelines/db_batch/registries/` (`pg_public`).
+Review the shipped registries: `pipelines/api_batch/registries/` (`sample`) and
+`pipelines/db_batch/registries/` (`pg_public`). Those two entries are the whole registry.
 Add or edit pipeline entries there; do **not** hard-code credentials in the registry (use the
 `secret:` prefix to reference a `secrets.toml` path instead).
 
@@ -80,7 +80,7 @@ python -m pipelines.run --all
 Override log level for a single run:
 
 ```bash
-LOG_LEVEL=DEBUG python -m pipelines.run github_issues
+LOG_LEVEL=DEBUG python -m pipelines.run sample
 ```
 
 ---
@@ -111,9 +111,25 @@ make setup-dev  CONFIRM=1     # sql/dev/*   -> DLT_DEV_DB, DLT_DEV_POOL, DLT_DEV
 # 3. Production (later, tailor sql/prod/* to the customer first): scheduled Tasks -> DLT_PROD_DB.RAW
 make setup-prod CONFIRM=1     # sql/prod/01_prod_db, 02_compute, 03_service_user
 #   optional, edit placeholders first: sql/prod/03b_service_user_oidc.sql (keyless CI/CD)
+
+# 4. Observability (optional, and it changes account state): parsed logs, metrics
+#    and a run history for every pipeline. See the sql/ops/01_event_table.sql header.
+make setup-ops  CONFIRM=1     # sql/ops/*   -> DLT_OPS_WH, DLT_EVENTS, run tables, refresh task
 ```
 
-Or run the files under `sql/base`, `sql/dev`, `sql/prod` directly in Snowsight in
+> **`setup-ops` rebinds the account event table.** An account has exactly one, so
+> `ALTER ACCOUNT SET EVENT_TABLE` silently stops whatever was reading the previous one.
+> Check what you would be replacing before running it:
+>
+> ```bash
+> snow sql -q "SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT;"
+> ```
+>
+> The target refuses to run without `CONFIRM=1` and prints the same warning. Skip this
+> step entirely if you only want pipelines; nothing else in the template depends on it,
+> except `ops-dashboard/`, which reads the objects it creates.
+
+Or run the files under `sql/base`, `sql/dev`, `sql/prod`, `sql/ops` directly in Snowsight in
 filename order.
 
 Each script switches to the least-privilege admin role it needs (`USE ROLE`): roles and
@@ -140,11 +156,13 @@ python -m deploy.tasks.generate_tasks > 07_tasks.sql   # renders SQL from every 
 # Review 07_tasks.sql, then run it in Snowsight.
 ```
 
-Each pipeline gets its own Task; resume them in Snowsight:
+Each **scheduled** pipeline gets its own Task. Neither shipped pipeline sets `schedule`, so a
+fresh clone generates no Tasks at all: the template deliberately creates nothing that consumes
+credits on a timer. Add `schedule` (plus `secret`, `env_var` and `external_access`) to a registry
+entry, re-run the generator, then resume that pipeline's Task in Snowsight:
 
 ```sql
-ALTER TASK dlt_task_pg_public     RESUME;
-ALTER TASK dlt_task_github_issues RESUME;
+ALTER TASK dlt_task_<pipeline> RESUME;
 ```
 
 ---
@@ -169,10 +187,11 @@ make dev-pool-status          # wait until DLT_DEV_POOL is ACTIVE/IDLE
 # Smoke test — no source secret needed:
 make run-spcs NAME=sample      # SPCS -> DLT_DEV_DB.DEV_<snowflake_user>
 
-# Real source — bind its credential from a Snowflake SECRET:
-make run-spcs NAME=github_issues \
-  SECRET=DLT_DB.OPS.GITHUB_ISSUES_TOKEN \
-  ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN   # add EAI=<name> for external egress
+# Real source (a pipeline you add): bind its credential from a Snowflake SECRET.
+# `my_api` is the placeholder section in .dlt/secrets.toml.example; substitute your own.
+make run-spcs NAME=my_api \
+  SECRET=DLT_DB.OPS.MY_API_TOKEN \
+  ENVVAR=SOURCES__MY_API__TOKEN   # add EAI=<name> for external egress
 ```
 
 How it chains together: for a real source the dev spec binds the Snowflake SECRET into the
@@ -271,7 +290,7 @@ python -m pipelines.registry_sync --emit-sql --prune
 │   ├── api_batch/        # REST API + in-code sources (run-to-completion)
 │   │   ├── run.py             # SUPPORTED_SOURCES + build_source, nothing else
 │   │   ├── sample_source.py   # zero-dependency in-code source
-│   │   └── registries/        # github-registry.yml, sample-registry.yml
+│   │   └── registries/        # sample-registry.yml
 │   ├── db_batch/         # relational sources via sql_database (run-to-completion)
 │   │   ├── run.py             # SUPPORTED_SOURCES + build_source, nothing else
 │   │   └── registries/        # postgres-registry.yml
@@ -356,7 +375,7 @@ the cheapest freshness signal available — no join against `OPS._DLT_LOADS` req
 
 ```sql
 SELECT MAX(TO_TIMESTAMP_TZ(_dlt_load_id::FLOAT::NUMBER)) AS last_loaded_at
-FROM DLT_PROD_DB.RAW_GITHUB.ISSUES;
+FROM DLT_PROD_DB.RAW_SAMPLE.ORDERS;
 ```
 
 Comparing `_dlt_load_id` as a string sorts correctly today and breaks whenever the integer part

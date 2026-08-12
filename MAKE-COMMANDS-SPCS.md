@@ -82,8 +82,12 @@ container, so a long pause between commands costs a restart.
 
 ```bash
 make run-spcs NAME=sample        # credential-free, needs no secret and no EAI
-make run-spcs NAME=github_issues # secret and EAI come from the registry
+make run-spcs NAME=my_api        # a pipeline you add: secret and EAI come from its registry entry
 ```
+
+Neither shipped pipeline carries a `secret`, so `sample` is the one that runs here on a fresh
+clone. `my_api` above stands for a source you add, which is where the registry-supplied secret
+and EAI start to matter.
 
 **You do not pass the secret, the env var or the EAI.** `run-spcs` reads all three from the
 registry, so a dev run takes the same single argument a scheduled Task does — which is the point,
@@ -93,18 +97,18 @@ They remain available as overrides for the case where you are testing a credenti
 the registry yet:
 
 ```bash
-make run-spcs NAME=github_issues \
-  SECRET=DLT_DB.OPS.GITHUB_TOKEN \
-  ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN \
-  EAI=GITHUB_API_EAI
+make run-spcs NAME=my_api \
+  SECRET=DLT_DB.OPS.MY_API_TOKEN \
+  ENVVAR=SOURCES__MY_API__TOKEN \
+  EAI=MY_API_EAI
 ```
 
 `SECRET` and `ENVVAR` are all-or-nothing; setting one without the other fails at submission with
 guidance rather than inside the container.
 
 **`ENVVAR` is not arbitrary.** It must match the `secret:` path in the registry, uppercased with
-dots replaced by double underscores. `token: "secret:sources.github_issues.token"` becomes
-`SOURCES__GITHUB_ISSUES__TOKEN`. Get it wrong and the container starts, runs, and fails inside dlt
+dots replaced by double underscores. `token: "secret:sources.my_api.token"` becomes
+`SOURCES__MY_API__TOKEN`. Get it wrong and the container starts, runs, and fails inside dlt
 with a `KeyError` rather than failing at submission time.
 
 **Do not collapse the overrides into one shell variable.** The obvious shortcut —
@@ -120,7 +124,7 @@ a single argument and the whole string becomes the value of `SECRET`. Every comm
 The target echoes what it resolved before it submits anything:
 
 ```
-  pipeline=github_issues dataset=DEV_TGORDONJR template=dlt_dev_job.tmpl.yaml eai=GITHUB_API_EAI
+  pipeline=my_api dataset=DEV_TGORDONJR template=dlt_dev_job.tmpl.yaml eai=MY_API_EAI
 ```
 
 Check that line. It is the only place the resolved secret, template choice and EAI appear before

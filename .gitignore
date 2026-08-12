@@ -31,9 +31,15 @@ build/
 # The tracked, genericized agent instructions are AGENTS.md.
 TG-AGENT.md
 
-# Local backlog notes (not part of the published template)
-BACK-LOG.md
+# Local backlog. Deferred work with the reasoning behind each deferral, rendered
+# as standalone HTML so it opens without a server. Author-local: a published
+# template should not ship someone else's TODO list.
+BACKLOG.html
 
 # Working record for an in-progress port: the plan, the running notes and the HTML
-# `make plan` renders from them. Author-local, like TG-AGENT.md and BACK-LOG.md.
+# `make plan` renders from them. Author-local, like TG-AGENT.md and BACKLOG.html.
 .dlt-update-template/
+
+# Build guide for an in-progress port. Author-local working notes, not a spec the
+# template depends on. The tracked record of that work is WORKFLOW-1.md.
+.docs/OPS-PORT.md

@@ -99,7 +99,16 @@ SF_DATABASE ?=
 # trailing spaces (Make keeps whitespace before an inline '#', which corrupts the tag).
 IMAGE       ?= dlt-pipeline:latest
 IMAGE_REPO  := /dlt_db/deploy/images
-SNOW_CLI    := snow $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
+
+# `snow` takes --connection as a SUBCOMMAND option, not a top-level one, so the flag
+# cannot be baked in ahead of the subcommand the way it can for `snow sql` above.
+#   snow --connection X spcs image-registry login   -> "No such option: --connection"
+#   snow spcs image-registry login --connection X   -> works
+# Hence a separate suffix appended at each call site. This fails ONLY when SNOW_CONN
+# is set, which is why it survived: with the default connection the prefix is empty
+# and every one of these commands works.
+SNOW_CLI      := snow
+SNOW_CLI_CONN := $(if $(SNOW_CONN),--connection $(SNOW_CONN),)
 
 DOCS_DIR    := docs/development-gameplan
 
@@ -150,7 +159,7 @@ endef
         cdc-spec-upload cdc-service-up cdc-service-status cdc-service-down \
         docs-install docs-dev docs-build \
         sync-sql tasks-sql tasks-resume-sql emit \
-        setup-base setup-dev setup-prod setup-source new-source \
+        setup-base setup-dev setup-prod setup-ops setup-source new-source \
         image-build image-login image-push \
         dev-spec-upload dev-pool-status snow-env \
         sync-apply tasks-apply tasks-resume deploy \
@@ -265,8 +274,8 @@ cdc-service-up: ## Start a continuous CDC service (NAME= KEY_SECRET= SRC_SECRET=
 cdc-service-status: ## Show a CDC service's status + recent logs (make cdc-service-status NAME=orders_cdc)
 	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
 	@$(call hdr,CDC service cdc_$(NAME) status)
-	@$(SNOW_CLI) spcs service status DLT_DB.DEPLOY.cdc_$(NAME) 2>&1 || true
-	@$(SNOW_CLI) spcs service logs DLT_DB.DEPLOY.cdc_$(NAME) --container-name cdc --instance-id 0 --num-lines 50 2>&1 || true
+	@$(SNOW_CLI) spcs service status DLT_DB.DEPLOY.cdc_$(NAME) $(SNOW_CLI_CONN) 2>&1 || true
+	@$(SNOW_CLI) spcs service logs DLT_DB.DEPLOY.cdc_$(NAME) --container-name cdc --instance-id 0 --num-lines 50 $(SNOW_CLI_CONN) 2>&1 || true
 
 cdc-service-down: ## Stop and drop a CDC service (make cdc-service-down NAME=orders_cdc)
 	@if [ -z "$(NAME)" ]; then echo "Set NAME=<cdc pipeline>."; exit 2; fi
@@ -347,6 +356,30 @@ setup-prod: ## Apply production DDL sql/prod/* -- tailor to the customer's needs
 	done
 	@echo "Prod ready. Optional: sql/prod/03b_service_user_oidc.sql (set SUBJECT for keyless CI/CD)."
 
+# Observability layer. Applied after setup-prod because ops/08 tags DLT_WH and
+# DLT_POOL, and ALTER ... SET TAG has no IF EXISTS form.
+#
+# THIS TARGET REDIRECTS THE ACCOUNT EVENT TABLE. There is one per account, so
+# whatever was reading the previous one goes blind. sql/ops/01_event_table.sql
+# carries the check to run first and the statement to reverse it.
+setup-ops: ## Apply the observability layer sql/ops/* -- REBINDS THE ACCOUNT EVENT TABLE (guard: CONFIRM=1)
+	@if [ "$(CONFIRM)" != "1" ]; then \
+		echo "Creates DLT_OPS_WH, the DLT_EVENTS event table, parsed log/metric"; \
+		echo "tables fed by streams, the TASK_RUNS / PIPELINE_RUNS run layer, a"; \
+		echo "triggered refresh task, retention and cost tags."; \
+		echo ""; \
+		echo "WARNING: this runs ALTER ACCOUNT SET EVENT_TABLE. An account has ONE,"; \
+		echo "so anything already reading it stops receiving telemetry. Check first:"; \
+		echo "  SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT;"; \
+		echo "See the header of sql/ops/01_event_table.sql before running this."; \
+		echo ""; \
+		echo "Re-run with CONFIRM=1 (optionally SNOW_CONN=<connection>)."; \
+		exit 2; \
+	fi
+	@for f in sql/ops/*.sql; do echo "== applying $$f =="; $(SNOW) -f $$f || exit 1; done
+	@echo "Ops ready. A compute pool with a LIVE node keeps the old event table:"
+	@echo "suspend DLT_POOL and DLT_DEV_POOL, then run a pipeline to verify."
+
 # Per-source DDL: two databases, an external access integration and a secret. Applied
 # separately from setup-base on purpose, because none of it is shared. See
 # sql/sources/README.md.
@@ -400,10 +433,10 @@ image-build: ## Build the SPCS image (linux/amd64; Docker required)
 	docker build --platform linux/amd64 --load -f deploy/spcs/Dockerfile -t $(IMAGE) .
 
 image-login: ## Docker-login to the Snowflake image registry via snow
-	$(SNOW_CLI) spcs image-registry login
+	$(SNOW_CLI) spcs image-registry login $(SNOW_CLI_CONN)
 
 image-push: image-build image-login ## Build + push the image to DLT_DB.DEPLOY.IMAGES
-	@host="$$($(SNOW_CLI) spcs image-registry url)"; \
+	@host="$$($(SNOW_CLI) spcs image-registry url $(SNOW_CLI_CONN))"; \
 	  target="$$host$(IMAGE_REPO)/$(IMAGE)"; \
 	  echo "Pushing to $$target"; \
 	  docker tag $(IMAGE) "$$target" && docker push "$$target"

@@ -255,7 +255,7 @@ def check_secrets(spec: PipelineSpec) -> None:
             f"pipeline '{spec.name}': missing secret(s): {', '.join(sorted(set(missing)))}. "
             "Set them locally in .dlt/secrets.toml, or in SPCS bind a Snowflake SECRET to "
             "the matching env var (dots uppercased to double underscores, e.g. "
-            "sources.github_issues.token -> SOURCES__GITHUB_ISSUES__TOKEN)."
+            "sources.my_api.token -> SOURCES__MY_API__TOKEN)."
         )
 
 
@@ -645,7 +645,11 @@ def cli(
                 apply_params=apply_params,
             )
         except Exception:  # noqa: BLE001 -- one bad pipeline must not kill the batch
-            log.exception("pipeline '%s' failed", spec.name)
+            # extra= puts the pipeline in RECORD_ATTRIBUTES, not just in the message
+            # text. This is the row you most want to filter by pipeline, and without it
+            # the module logger's '-' placeholder wins and the parse in sql/ops/05
+            # NULLIFs it away, leaving the failure unattributable.
+            log.exception("pipeline '%s' failed", spec.name, extra={"pipeline": spec.name})
             failures += 1
 
     return 1 if failures else 0
