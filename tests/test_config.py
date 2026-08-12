@@ -148,7 +148,10 @@ def test_the_setting_actually_reaches_the_snowflake_destination() -> None:
 
 
 def test_sql_database_backend_block_is_kept_for_db_batch() -> None:
-    """weekend-warriors dropped this as REST-only; the template keeps db_batch."""
+    """A REST-only project would drop this block; the template keeps db_batch.
+
+    So the sql_database backend config stays, along with the drivers it needs.
+    """
     text = CONFIG.read_text()
     assert "[sources.sql_database]" in text
     assert "connectorx" in text
