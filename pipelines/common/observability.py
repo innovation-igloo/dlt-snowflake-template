@@ -55,9 +55,33 @@ class _PipelineDefaultFilter(logging.Filter):
 def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
     """Attach a structured handler to the 'dlt_pipeline' logger (idempotent).
 
-    Uses SnowflakeLogFormatter when the snowflake.telemetry package is
-    available (in-Snowflake / SPCS).  Falls back to a plain Formatter so the
-    runner works in local dev without the package installed.
+    Uses SnowflakeLogFormatter if snowflake.telemetry can be imported, otherwise a plain
+    Formatter that writes the pipeline name into the message text.
+
+    THE IMPORT IS THE SWITCH, AND THAT IS DELIBERATE. The package ships in the
+    `telemetry` extra, which deploy/spcs/Dockerfile installs and a local `uv sync` does
+    not. So containers emit JSON that SPCS parses into RECORD and RECORD_ATTRIBUTES,
+    while `make run-local` stays readable. No environment sniffing, and nothing to keep
+    in sync. Installing the extra locally does switch local output to JSON, which is the
+    one surprising consequence.
+
+    WHY STRUCTURED IS WORTH IT. SPCS splits container stdout on newlines and makes one
+    event-table row per line, so a plain-text traceback arrives as N rows of which only
+    the first carries a parseable severity prefix. Measured on a real run before this
+    extra existed: 236 of 499 log lines were unclassifiable continuation rows.
+    SnowflakeLogFormatter serialises one logging call to one line, putting the whole
+    traceback in attributes as exception.stacktrace, so the same failure is one row with
+    severity_text ERROR.
+
+    Either shape works downstream. SP_OBS_REFRESH (sql/ops/05) branches on the shape it
+    finds and records it in LOG_LINES.LOG_FORMAT, so V_LOG_LINES.SEVERITY and .PIPELINE
+    are populated either way.
+
+    ONE LIMIT WORTH KNOWING. Max record size for SPCS container logs is 16 KiB, and an
+    oversized record is not truncated, it is silently reduced to TIMESTAMP, RECORD_TYPE
+    and RESOURCE_ATTRIBUTES with no indication. Deep recursion is not the risk, since
+    Python collapses repeated frames; a very large exception MESSAGE is, because it
+    appears twice in the record (exception.message and inside exception.stacktrace).
 
     Level is read from the LOG_LEVEL env var (default: INFO).
     """
@@ -77,10 +101,10 @@ def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
         handler.addFilter(_PipelineDefaultFilter())
 
         try:
-            from snowflake.telemetry.logs import SnowflakeLogFormatter  # type: ignore[import]  # noqa: PLC0415 — optional package, present only inside SPCS
+            from snowflake.telemetry.logs import SnowflakeLogFormatter  # type: ignore[import]  # noqa: PLC0415 -- the `telemetry` extra; absent locally on purpose
 
             formatter: logging.Formatter = SnowflakeLogFormatter()
-        except Exception:  # noqa: BLE001 — package absent in local dev
+        except Exception:  # noqa: BLE001 -- extra not installed, use the readable local formatter
             formatter = logging.Formatter(
                 "%(asctime)s %(levelname)s %(name)s [pipeline=%(pipeline)s] %(message)s"
             )

@@ -24,12 +24,16 @@ So a scheduled pipeline must carry `schedule`, `secret`, `env_var` and `external
 registry entry. **Validation fails if one is missing**, because the alternative is finding out at
 09:00 UTC with nobody at a terminal.
 
+Neither shipped pipeline sets `schedule`, so the template creates no Task until you add one. This
+is the shape a scheduled entry takes (`my_api` is the placeholder section in
+`.dlt/secrets.toml.example`; substitute your own source):
+
 ```yaml
-- name: github_issues
+- name: my_api
   schedule: "*/30 * * * *"
-  secret: DLT_DB.OPS.GITHUB_TOKEN
-  env_var: SOURCES__GITHUB_ISSUES__TOKEN
-  external_access: GITHUB_API_EAI
+  secret: DLT_DB.OPS.MY_API_TOKEN
+  env_var: SOURCES__MY_API__TOKEN
+  external_access: MY_API_EAI
 ```
 
 Cron is five fields and **Sunday is 0**. Stagger the hours if several pipelines share a compute
@@ -93,14 +97,14 @@ SHOW TASKS IN SCHEMA DLT_DB.OPS;    -- `state` is started | suspended
 ```
 
 ```bash
-snow sql --role DLT_LOADER_ROLE -q "ALTER TASK DLT_DB.OPS.dlt_task_github_issues SUSPEND;"
+snow sql --role DLT_LOADER_ROLE -q "ALTER TASK DLT_DB.OPS.dlt_task_my_api SUSPEND;"
 ```
 
 **Resume one at a time, cheapest first**, confirming each before the next. Run one by hand without
 waiting for its cron:
 
 ```sql
-EXECUTE TASK DLT_DB.OPS.dlt_task_github_issues;
+EXECUTE TASK DLT_DB.OPS.dlt_task_my_api;
 ```
 
 That works on a **suspended** Task, which makes it the right way to test before resuming anything.

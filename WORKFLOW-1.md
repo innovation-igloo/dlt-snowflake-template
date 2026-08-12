@@ -337,8 +337,10 @@ test of whether `ops/01`'s grant set is complete.
 1. **The pipeline-membership filter would have matched zero rows.** The reference
    selects pipeline runs with `STARTSWITH(t.PIPELINE, LOWER(stem) || '_')`, which
    assumes the pipeline name embeds its target database (`nfl_schedules` belongs
-   to `NFL`). This template does not require that convention: `github_issues`
-   targets `DLT`. Replaced with a lookup against `PIPELINE_REGISTRY`, which is
+   to `NFL`). This template does not require that convention: `sample` and
+   `pg_public` both target `DLT` and neither name mentions it, which is why
+   membership is read from `PIPELINE_REGISTRY` rather than inferred from the
+   pipeline name. Replaced with a lookup against `PIPELINE_REGISTRY`, which is
    both correct here and one fewer convention for an adopter to obey. Combined
    with the `<> 'DLT'` filter, the reference's version would have produced an
    empty `PIPELINE_RUNS` in two independent ways.
@@ -576,7 +578,64 @@ has restarted previously", so the reference may have measured a real absence
 rather than a documentation error. One query answers it, and if the metric is
 there it is a better source than a regex over an error string.
 
-**Result.** _pending_
+**Result.** _in progress_
+
+### Interlude: structured container logs
+
+Not in the original scope. Chasing the zero-row docs queries turned up the reason
+they returned nothing, and it was worth fixing at the source rather than
+documenting around.
+
+**What was wrong.** `configure_logging` picks `SnowflakeLogFormatter` by trying to
+import `snowflake.telemetry`, and the package was neither a dependency nor
+installed by the Dockerfile. So the plain-text branch was taken everywhere, SPCS
+included, and the docstring claimed the opposite. Measured before the change: of
+770 container log rows, **zero** carried `RECORD:severity_text` or
+`RECORD_ATTRIBUTES:pipeline`.
+
+**Why it mattered more than it looked.** SPCS makes one event-table row per line
+of stdout, so a plain-text traceback arrives as N rows and only the first has a
+parseable severity prefix. 236 of 499 parsed lines were unclassifiable
+`continuation` rows with no severity: nearly half the log volume, concentrated on
+exactly the records you read when something breaks.
+
+**The fix.** A `telemetry` extra, installed by the Dockerfile and deliberately not
+by a local `uv sync`. The import is the switch, so containers emit JSON and
+`make run-local` stays readable, with no environment sniffing to keep in sync.
+Installing the extra locally does switch local output to JSON, which is the one
+surprising consequence and is written down where the extra is declared.
+
+**`sql/ops/05` needed no change.** Its `structured` branch already reads
+`RECORD:severity_text`, `SCOPE:name` and `RECORD_ATTRIBUTES:"pipeline"` first, and
+its final MESSAGE arm returns `VALUE` unchanged with a comment saying that is
+correct for structured rows. The four-shape parse anticipated this exactly.
+
+**Verified end to end, not inferred.** The package was confirmed present inside the
+built image, then a real pipeline was run and a real failure forced:
+
+| | before | after |
+|---|---|---|
+| rows with `severity_text` | 0 | populated |
+| a 9-line traceback | 9 `continuation` rows, no severity | **1** row, `ERROR`, `exception.type`, 575-char trace |
+| `continuation` row count | 236 | 239 after two failing runs, so tracebacks stopped fragmenting |
+
+**One real bug found by doing it.** The traceback landed with `pipeline` as the `-`
+placeholder, which `ops/05` then `NULLIF`s away, leaving the failure
+unattributable. Cause: the batch loop logs via the module logger rather than the
+pipeline-scoped adapter. Fixed by passing `extra={"pipeline": spec.name}`, and
+proved by the before-and-after rows sitting side by side in the event table: the
+14:52 run shows `-`, the 15:07 run shows `pg_public`. The documented
+fleet-errors-by-pipeline query now returns a real attributable error.
+
+**Limit worth knowing, and I had it backwards at first.** For SPCS container logs
+the cap is **16 KiB per record**, not the 1 MB general telemetry payload limit, and
+an oversized record is not truncated: it is reduced to `TIMESTAMP`, `RECORD_TYPE`
+and `RESOURCE_ATTRIBUTES` with no indication. Deep recursion is not the risk, since
+Python collapses repeated frames (depth 500 measured at 4.9 KB); a very large
+exception message is, because it appears twice in the record. The observed real
+traceback was 575 bytes.
+
+Compute pools were suspended afterwards.
 
 ---
 

@@ -22,16 +22,6 @@ pipelines:
     source: sample
     dataset_name: RAW_SAMPLE
     write_disposition: merge
-    # TEMPORARY, FOR VERIFYING THE PRODUCTION TASK PATH. Revert after.
-    #
-    # `sample` needs no credential and no egress, but validation requires all three
-    # bindings once `schedule` is set, and dlt_job.tmpl.yaml has no credential-free
-    # variant the way the dev template does. So these point at placeholder objects the
-    # container never reads. See WORKFLOW-1.md for the gap this exposes.
-    schedule: "0 3 * * *"
-    secret: DLT_DB.OPS.SAMPLE_DUMMY
-    env_var: SOURCES__SAMPLE__UNUSED
-    external_access: SAMPLE_NOOP_EAI
     config:
       # Rows emitted by the in-code generator; see pipelines/api_batch/sample_source.py.
       n_customers: 5

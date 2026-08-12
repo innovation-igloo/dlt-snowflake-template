@@ -40,7 +40,10 @@ COPY pipelines/ ./pipelines/
 # uv pip install into the system environment (no venv); far faster than pip.
 # The `cdc` extra adds the Snowpipe Streaming SDK + mysql-replication so the same
 # image runs both the batch runner and the pipelines.cdc streaming service.
-RUN uv pip install --system --no-cache ".[postgres,mssql,mysql,cdc]"
+# The `telemetry` extra is what makes container logs structured: its presence is how
+# configure_logging() decides to use SnowflakeLogFormatter, so removing it here silently
+# reverts every container log to plain text. See the comment on the extra in pyproject.
+RUN uv pip install --system --no-cache ".[postgres,mssql,mysql,cdc,telemetry]"
 
 COPY .dlt/config.toml ./.dlt/config.toml
 

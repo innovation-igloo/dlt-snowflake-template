@@ -6,7 +6,7 @@ The first of three runbooks, split by where the work actually happens:
 |---|---|---|
 | **this file** | your laptop | `run-local`, `run-snowflake` |
 | [MAKE-COMMANDS-SPCS.md](MAKE-COMMANDS-SPCS.md) | a Snowflake container, by hand | `run-spcs` |
-| [MAKE-COMMANDS-PROD.md](MAKE-COMMANDS-PROD.md) | a scheduled Snowflake Task | none |
+| [MAKE-COMMANDS-PROD.md](MAKE-COMMANDS-PROD.md) | a scheduled Snowflake Task | `deploy`, `tasks-resume` |
 
 Read this one first. The other two cover only what is different when somebody else is holding
 the keyboard.
@@ -49,8 +49,8 @@ The target resolves it and prints the answer before it loads anything. To see wh
 would go without running it:
 
 ```bash
-python -m pipelines.common.models --database github_issues --env DEV    # -> DLT_DEV_DB
-python -m pipelines.common.models --database github_issues --env PROD   # -> DLT_PROD_DB
+python -m pipelines.common.models --database sample --env DEV    # -> DLT_DEV_DB
+python -m pipelines.common.models --database sample --env PROD   # -> DLT_PROD_DB
 ```
 
 **There is deliberately no per-run database override in the normal path.** `SF_DATABASE=` exists
@@ -70,7 +70,7 @@ This catches everyone once, because the schema is **not** the same across the th
 
 | Target | Database | Schema | Set by |
 |---|---|---|---|
-| `run-local` | the DuckDB file | the registry's `dataset_name` | `dataset_name: RAW_GITHUB` |
+| `run-local` | the DuckDB file | the registry's `dataset_name` | `dataset_name: RAW_SAMPLE` |
 | `run-snowflake` | `DLT_DEV_DB` | `DEV_<your user>` | `DLT_DATASET`, from your `snow` connection |
 | `run-spcs` | `DLT_DEV_DB` | `DEV_<your user>` | passed in the job spec |
 | a Task | `DLT_PROD_DB` | the registry's `dataset_name` | `DLT_DATASET` is unset in prod |
@@ -82,7 +82,7 @@ line overrides it again if you want a scratch schema.
 The run prints the resolved answer before it loads anything:
 
 ```
-starting pipeline (source=rest_api, destination=snowflake, dataset=DEV_TGORDONJR, ...)
+starting pipeline (source=sample, destination=snowflake, dataset=DEV_TGORDONJR, ...)
 ```
 
 ---
@@ -93,8 +93,11 @@ Three flags, and they compose:
 
 ```bash
 make run-local NAME=pg_public RESOURCE="customers orders"
-make run-local NAME=github_issues PARAM="state=open"
 make run-local GROUP=batch_hourly
+
+# Query-param overrides apply to an API source, so `my_api` here stands for a
+# rest_api pipeline you add; neither shipped pipeline takes query params.
+make run-local NAME=my_api PARAM="state=open"
 ```
 
 | Flag | Selects | Notes |
@@ -104,8 +107,8 @@ make run-local GROUP=batch_hourly
 | `RESOURCE=` | a subset of that pipeline's resources | space-separated, quoted |
 | `PARAM=` | query-param overrides | `k=v`, or `resource:k=v` |
 
-**A bare `PARAM` binds to the selected resource.** `github_issues` ships with one resource, so
-`PARAM="state=open"` is unambiguous. Add the prefix as soon as a pipeline has more than one, because
+**A bare `PARAM` binds to the selected resource.** That is unambiguous only while a pipeline has
+exactly one resource. Add the `resource:` prefix as soon as it has more than one, because
 the runner refuses to guess:
 
 ```bash
@@ -147,8 +150,8 @@ params:
 Only an **exact** match is substituted, so `since_{today}` is left alone.
 
 These are for a source with no usable cursor. Where one exists, prefer dlt's own incremental
-loading, which is what `github_issues` uses -- `{incremental.start_value}` is resolved by dlt from
-the last loaded `updated_at`, not by the token substitution above.
+loading: a rest_api entry can reference `{incremental.start_value}`, which dlt resolves from the
+last loaded cursor value (an `updated_at`, say) rather than by the token substitution above.
 
 **A `--param` still wins.** Overrides merge after the token resolves, so nothing about scheduling
 changes how you load history.
@@ -182,19 +185,20 @@ The column is `finished_at`. There is no `started_at`.
 **`resources` and `params` are NULL for a whole-pipeline run and populated for a filtered one**,
 so a partial load cannot masquerade as a complete one afterwards.
 
-Then the shape of the data itself. `github_issues` merges on `id`, so:
+Then the shape of the data itself. `sample` merges both of its resources on `id`, so:
 
 ```sql
--- Substitute your own schema: RAW_GITHUB after run-local, DEV_<user> after
+-- Substitute your own schema: RAW_SAMPLE after run-local, DEV_<user> after
 -- run-snowflake. See "Which schema a run lands in" above.
 --
 -- In every merge table, COUNT(*) must equal the distinct count of the merge key.
 -- If it does not, the merge key is wrong and rows accumulate on every run.
 SELECT COUNT(*) AS n, COUNT(DISTINCT id) AS ids
-FROM DLT_DEV_DB.DEV_TGORDONJR.ISSUES;
+FROM DLT_DEV_DB.DEV_TGORDONJR.ORDERS;
 
--- Did the filter actually bite? Must return only what you asked for.
-SELECT state, COUNT(*) FROM DLT_DEV_DB.DEV_TGORDONJR.ISSUES GROUP BY 1;
+-- Did the filter actually bite? Must return only what you asked for. Group by
+-- whatever column the parameter was supposed to narrow.
+SELECT status, COUNT(*) FROM DLT_DEV_DB.DEV_TGORDONJR.ORDERS GROUP BY 1;
 ```
 
 ### Coverage: is every parent represented?

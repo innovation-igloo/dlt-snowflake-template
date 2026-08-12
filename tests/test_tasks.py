@@ -269,14 +269,19 @@ def test_unnamed_job_service_schema_has_a_create_service_grant() -> None:
     If sql/base/02_control_plane.sql only grants CREATE SERVICE on DEPLOY, every
     scheduled Task fails on first fire with "Insufficient privileges to operate on
     schema 'OPS'" -- a message that points at the Task, not at the missing grant.
+
+    Deliberately driven by a synthetic spec rather than the registry, and never
+    skipped. The template ships with nothing scheduled, so a registry-driven version
+    of this test is silent in exactly the state the template is distributed in, and
+    would first run on a user's machine after they add a schedule, which is too late
+    to learn the grant is missing. Real scheduled entries are checked too when they
+    exist, so a registry that moves the Task somewhere unexpected is still caught.
     """
     from pipelines.common.models import load_all_registries  # noqa: PLC0415 — keeps this module importable with no runtime deps
 
-    scheduled = [s for s in load_all_registries().pipelines if s.schedule]
-    if not scheduled:
-        pytest.skip("no scheduled pipelines in the registry")
+    specs = [_scheduled(), *(s for s in load_all_registries().pipelines if s.schedule)]
 
-    ddl = "\n".join(task_sql(s) for s in scheduled)
+    ddl = "\n".join(task_sql(s) for s in specs)
     assert "NAME =" not in ddl, "an unnamed job service is what makes this test necessary"
 
     # "CREATE OR ALTER TASK DLT_DB.OPS.dlt_task_x" -> DLT_DB.OPS
@@ -287,9 +292,16 @@ def test_unnamed_job_service_schema_has_a_create_service_grant() -> None:
     }
     assert schemas, "no Task DDL found"
 
-    control_plane = (
-        Path(__file__).parent.parent / "sql" / "base" / "02_control_plane.sql"
-    ).read_text().upper()
+    # Comments are stripped before the search. A raw substring check is satisfied by a
+    # grant that has been commented out, which is exactly how someone disables one while
+    # debugging, so without this the test passes while the deployed account lacks the
+    # privilege. Verified: commenting the line out used to keep this test green.
+    control_plane = "\n".join(
+        line.split("--")[0]
+        for line in (
+            Path(__file__).parent.parent / "sql" / "base" / "02_control_plane.sql"
+        ).read_text().upper().splitlines()
+    )
 
     for schema in schemas:
         assert f"GRANT CREATE SERVICE ON SCHEMA {schema.upper()}" in control_plane, (

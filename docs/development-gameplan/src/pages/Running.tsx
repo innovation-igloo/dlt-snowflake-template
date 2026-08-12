@@ -17,8 +17,9 @@ make run-local NAME=pg_public RESOURCE=<span class="str">"customers orders"</spa
 <span class="cmt"># every pipeline in a group</span>
 make run-local GROUP=batch_hourly
 
-<span class="cmt"># override a query parameter for a backfill</span>
-make run-local NAME=github_issues PARAM=<span class="str">"state=open"</span>
+<span class="cmt"># override a query parameter for a backfill. my_api here is a rest_api pipeline</span>
+<span class="cmt"># you add: query params apply to an API source, not to the two shipped pipelines.</span>
+make run-local NAME=my_api PARAM=<span class="str">"state=open"</span>
 
 <span class="cmt"># name the resource when a pipeline has more than one</span>
 make run-local NAME=my_api RESOURCE=orders PARAM=<span class="str">"orders:since=2026-01-01"</span>`;
@@ -178,11 +179,10 @@ export default function Running() {
         </Note>
 
         <Note variant="tip">
-          <b>Prefer dlt's own incremental loading where the source has a usable cursor.</b> The
-          shipped <code>github_issues</code> pipeline uses{' '}
-          <code>{'{incremental.start_value}'}</code>, which dlt resolves from the last loaded{' '}
-          <code>updated_at</code> — not the token table above. Tokens are for sources with no cursor
-          to track.
+          <b>Prefer dlt's own incremental loading where the source has a usable cursor.</b> A
+          rest_api entry can reference <code>{'{incremental.start_value}'}</code>, which dlt
+          resolves from the last loaded cursor value (an <code>updated_at</code>, say) rather than
+          from the token table above. Tokens are for sources with no cursor to track.
         </Note>
 
         <h3>Preflight checks</h3>

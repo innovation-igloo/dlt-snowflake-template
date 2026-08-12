@@ -596,9 +596,9 @@ BEGIN
      -- MEMBERSHIP COMES FROM THE REGISTRY, NOT FROM THE PIPELINE NAME.
      -- The reference matched STARTSWITH(t.PIPELINE, '<stem>_'), which assumes a
      -- naming convention where the pipeline name embeds its target database.
-     -- This template does not require that: `github_issues` targets DLT. Reading
-     -- membership from the registry is both correct here and one less convention
-     -- for an adopter to obey.
+     -- This template does not require that: `sample` and `pg_public` both target
+     -- DLT and neither name mentions it. Reading membership from the registry is
+     -- both correct here and one less convention for an adopter to obey.
      || ' WHERE t.PIPELINE IN (SELECT LOWER(NAME) FROM DLT_DB.OPS.PIPELINE_REGISTRY'
      || '                      WHERE ENABLED AND TARGET_DATABASE = ''' || tgt.STEM || ''')'
      || '   AND t.RUN_STARTED_AT >= DATEADD(''day'', -' || win_days || ', CURRENT_TIMESTAMP())'

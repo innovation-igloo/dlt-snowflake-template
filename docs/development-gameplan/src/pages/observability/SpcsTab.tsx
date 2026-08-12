@@ -2,17 +2,20 @@ import DataTable from '../../components/DataTable';
 import CodeBlock from '../../components/CodeBlock';
 import Note from '../../components/Note';
 
-const SQL_LOGS = `<span class="cmt">-- The account's active event table (default: SNOWFLAKE.TELEMETRY.EVENTS)</span>
+const SQL_LOGS = `<span class="cmt">-- Which event table is the account bound to? "make setup-ops" binds this one.</span>
 <span class="kw">show parameters like</span> <span class="str">'event_table'</span> <span class="kw">in account</span>;
 
-<span class="cmt">-- Logs for a dlt SPCS job, last hour, newest first</span>
+<span class="cmt">-- Logs from the dlt SPCS jobs, last hour, newest first.</span>
+<span class="cmt">-- Scope by database + schema, NOT by service name: job services are UNNAMED,</span>
+<span class="cmt">-- so each run is a different JOB_&lt;uuid&gt;. See the note below.</span>
 <span class="kw">select</span> timestamp,
-       record:severity_text::string <span class="kw">as</span> severity,
-       value::string                <span class="kw">as</span> message
-<span class="kw">from</span> snowflake.telemetry.events
+       record:severity_text::string                    <span class="kw">as</span> severity,
+       resource_attributes:<span class="str">"snow.service.name"</span>::string <span class="kw">as</span> job,
+       value::string                                   <span class="kw">as</span> message
+<span class="kw">from</span> dlt_db.ops.dlt_events
 <span class="kw">where</span> record_type = <span class="str">'LOG'</span>
-  <span class="kw">and</span> resource_attributes:<span class="str">"snow.service.name"</span> = <span class="str">'DLT_LOADER_JOB'</span>
-  <span class="kw">and</span> resource_attributes:<span class="str">"snow.executable.type"</span> = <span class="str">'spcs'</span>
+  <span class="kw">and</span> resource_attributes:<span class="str">"snow.database.name"</span>::string = <span class="str">'DLT_DB'</span>
+  <span class="kw">and</span> resource_attributes:<span class="str">"snow.schema.name"</span>::string   = <span class="str">'OPS'</span>
   <span class="kw">and</span> timestamp > <span class="kw">dateadd</span>(<span class="str">'hour'</span>, -1, <span class="kw">current_timestamp</span>())
 <span class="kw">order by</span> timestamp <span class="kw">desc</span>;`;
 
@@ -33,20 +36,20 @@ const SQL_STRUCTURED = `<span class="cmt">-- Only ERROR lines, reading a custom 
 <span class="kw">select</span> timestamp,
        value::string              <span class="kw">as</span> message,
        record_attributes:table    <span class="kw">as</span> failed_table
-<span class="kw">from</span> snowflake.telemetry.events
+<span class="kw">from</span> dlt_db.ops.dlt_events
 <span class="kw">where</span> record_type = <span class="str">'LOG'</span>
-  <span class="kw">and</span> resource_attributes:<span class="str">"snow.service.name"</span> = <span class="str">'DLT_LOADER_JOB'</span>
+  <span class="kw">and</span> resource_attributes:<span class="str">"snow.database.name"</span>::string = <span class="str">'DLT_DB'</span>
   <span class="kw">and</span> record:severity_text::string = <span class="str">'ERROR'</span>
   <span class="kw">and</span> timestamp > <span class="kw">dateadd</span>(<span class="str">'day'</span>, -1, <span class="kw">current_timestamp</span>())
 <span class="kw">order by</span> timestamp <span class="kw">desc</span>;`;
 
-const SQL_METRICS = `<span class="cmt">-- CPU/memory for the job (enable via spec.platformMonitor)</span>
+const SQL_METRICS = `<span class="cmt">-- CPU/memory for the jobs (enable via spec.platformMonitor)</span>
 <span class="kw">select</span> timestamp,
        record:metric.name::string <span class="kw">as</span> metric,
        value                      <span class="kw">as</span> val
-<span class="kw">from</span> snowflake.telemetry.events
+<span class="kw">from</span> dlt_db.ops.dlt_events
 <span class="kw">where</span> record_type = <span class="str">'METRIC'</span>
-  <span class="kw">and</span> resource_attributes:<span class="str">"snow.service.name"</span> = <span class="str">'DLT_LOADER_JOB'</span>
+  <span class="kw">and</span> resource_attributes:<span class="str">"snow.database.name"</span>::string = <span class="str">'DLT_DB'</span>
   <span class="kw">and</span> record:metric.name::string <span class="kw">in</span> (<span class="str">'container.memory.usage'</span>, <span class="str">'container.cpu.usage'</span>)
   <span class="kw">and</span> timestamp > <span class="kw">dateadd</span>(<span class="str">'hour'</span>, -1, <span class="kw">current_timestamp</span>())
 <span class="kw">order by</span> timestamp <span class="kw">desc</span>;`;
@@ -93,7 +96,8 @@ export default function SpcsTab() {
             <code>RESOURCE_ATTRIBUTES</code>,
             <>
               Source of the event: <code>snow.service.name</code>,{' '}
-              <code>snow.executable.type = 'spcs'</code>, database, schema, warehouse, user
+              <code>snow.service.type</code>, <code>snow.database.name</code>,{' '}
+              <code>snow.schema.name</code>, <code>snow.compute_pool.name</code>
             </>,
           ],
           [
@@ -122,10 +126,24 @@ export default function SpcsTab() {
 
       <h3>Querying a dlt job's logs at scale</h3>
       <p>
-        Filter by service name and time. Always time-bound the query. The event table is high-volume, and a
-        timestamp predicate is what keeps it fast.
+        Always time-bound the query. The event table is high-volume, and a timestamp predicate is what
+        keeps it fast. Scope by <code>snow.database.name</code> and <code>snow.schema.name</code> rather
+        than by service name, for the reason in the warning below.
       </p>
       <CodeBlock label="logs from the event table" html={SQL_LOGS} />
+
+      <Note variant="warn">
+        <b>Do not filter SPCS job telemetry by a fixed service name.</b> These jobs are submitted with{' '}
+        <code>EXECUTE JOB SERVICE</code> and no <code>NAME =</code>, so every run is a fresh{' '}
+        <code>JOB_&lt;uuid&gt;</code>. Measured against this template's own event table: a filter on a
+        pinned name, or <code>LIKE 'DLT_JOB_%'</code>, matches <b>zero</b> rows, while{' '}
+        <code>LIKE 'JOB_%'</code> matched 1,307. Two related traps in the same records:{' '}
+        <code>snow.executable.type</code> is <b>null</b> for SPCS containers, so{' '}
+        <code>= 'spcs'</code> also matches nothing, and <code>snow.service.type</code> arrives as{' '}
+        <code>Job</code> on LOG and METRIC rows but <code>JOB</code> on EVENT rows, so compare it with{' '}
+        <code>ILIKE</code> if you use it at all. Database and schema are stable across runs, which is why
+        the queries here scope on those.
+      </Note>
 
       <h3>Structured logs from dlt</h3>
       <p>

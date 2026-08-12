@@ -22,8 +22,9 @@ make image-push               <span class="cmt"># build (uv, linux/amd64) + logi
 const TASKS = `<span class="cmt"># Sync registry + generate Tasks, then apply (see Snowflake &amp; Deploy for CD)</span>
 make emit                     <span class="cmt"># build/sync.sql + build/tasks.sql</span>
 make deploy                   <span class="cmt"># applies both; Tasks are created SUSPENDED</span>
-<span class="cmt"># resume when ready:</span>
-<span class="cmt">--   ALTER TASK dlt_task_pg_public RESUME;</span>`;
+<span class="cmt"># Neither shipped pipeline sets a schedule, so no Task is generated until you</span>
+<span class="cmt"># add one. Once a pipeline has one, resume it when ready:</span>
+<span class="cmt">--   ALTER TASK dlt_task_&lt;pipeline&gt; RESUME;</span>`;
 
 const DEV_RUN = `<span class="cmt"># In-Snowflake dev run (SPCS). One-time prep:</span>
 make image-push               <span class="cmt"># image the container runs</span>
@@ -39,15 +40,16 @@ make run-spcs NAME=sample      <span class="cmt"># runs in SPCS → DLT_DEV_DB.D
 <span class="cmt">--   SELECT COUNT(*) FROM DLT_DEV_DB.DEV_&lt;user&gt;.CUSTOMERS;</span>
 <span class="cmt">--   SELECT COUNT(*) FROM DLT_DEV_DB.DEV_&lt;user&gt;.ORDERS;</span>
 
-<span class="cmt"># Real source — the SECRET, its env var and the EAI come FROM THE REGISTRY,</span>
-<span class="cmt"># so a dev run takes the same single argument a scheduled Task does:</span>
-make run-spcs NAME=github_issues
+<span class="cmt"># Real source (a pipeline you add): the SECRET, its env var and the EAI come</span>
+<span class="cmt"># FROM THE REGISTRY, so a dev run takes the same single argument a Task does.</span>
+<span class="cmt"># my_api is the placeholder section in .dlt/secrets.toml.example.</span>
+make run-spcs NAME=my_api
 
 <span class="cmt"># Override only to test a credential that is not in the registry yet:</span>
-make run-spcs NAME=github_issues \\
-  SECRET=DLT_DB.OPS.GITHUB_TOKEN \\
-  ENVVAR=SOURCES__GITHUB_ISSUES__TOKEN \\
-  EAI=GITHUB_API_EAI`;
+make run-spcs NAME=my_api \\
+  SECRET=DLT_DB.OPS.MY_API_TOKEN \\
+  ENVVAR=SOURCES__MY_API__TOKEN \\
+  EAI=MY_API_EAI`;
 
 export default function Setup() {
   return (

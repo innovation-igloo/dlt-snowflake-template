@@ -31,6 +31,18 @@ cdc      = ["snowpipe-streaming>=1.6", "mysql-replication>=1.0", "pymysql"]
 # a regex so it runs in CI with pyyaml alone; the test is what proves the template stays
 # simple enough for that to be equivalent, and it is the only way to catch a bad
 # placeholder without spending a container run.
+# Structured container logs. SPCS reads a container's stdout and, if the line parses as
+# JSON with a `body` key, maps severity_text -> RECORD, attributes -> RECORD_ATTRIBUTES
+# and scope -> SCOPE instead of dumping the text into VALUE. SnowflakeLogFormatter emits
+# exactly that shape.
+#
+# WHY THIS IS AN EXTRA AND NOT A BASE DEPENDENCY. configure_logging() in
+# pipelines/common/observability.py picks the formatter by trying this import, so
+# installing it changes log output. In the image that is what we want. On a laptop it is
+# not: `make run-local` would print one line of JSON per log record instead of readable
+# text. Keeping it out of the default install means local runs stay human-readable with
+# no environment sniffing in the code.
+telemetry = ["snowflake-telemetry-python>=0.8"]
 dev      = ["duckdb", "dlt[duckdb]", "jinja2", "pytest>=8", "ruff>=0.15,<0.16"]
 # Renders a plan markdown file into a self-contained HTML page (tools/build_plan.py,
 # `make plan`). Separate from dev because it is needed only to rebuild that artifact.
