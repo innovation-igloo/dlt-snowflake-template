@@ -136,12 +136,15 @@ export default function MultiPipelineTab() {
         <code>SnowflakeLogFormatter</code> serialises one logging call to one line, putting the whole
         traceback in <code>exception.stacktrace</code>: a verified failing run now produces a single
         row with <code>severity_text = ERROR</code>, <code>exception.type</code>, the pipeline name,
-        and a 575-character trace that would otherwise have been 9 rows. Keep an eye on one limit:
-        max record size for SPCS container logs is <b>16 KiB</b>, and an oversized record is not
-        truncated, it is reduced to <code>TIMESTAMP</code>, <code>RECORD_TYPE</code> and{' '}
-        <code>RESOURCE_ATTRIBUTES</code> with no indication. Deep recursion is not the risk, since
-        Python collapses repeated frames; a very large exception message is, because it appears
-        twice in the record.
+        and a 575-character trace that would otherwise have been 9 rows. One limit, measured rather
+        than assumed: SPCS caps a log record at <b>16 KiB</b> and splits anything larger into
+        consecutive rows of at most 16,384 bytes, losing nothing (a 100,000-byte line became six
+        full rows plus a 1,696-byte remainder). For structured logs that split cuts the JSON
+        mid-string, so the line stops parsing and falls back to unstructured: the bytes survive but{' '}
+        <code>severity_text</code>, <code>attributes.pipeline</code> and{' '}
+        <code>exception.stacktrace</code> do not. Reaching it needs a very large exception message,
+        which appears twice per record; traceback depth is not the risk, since Python collapses
+        repeated frames.
       </Note>
 
       <Note variant="tip">

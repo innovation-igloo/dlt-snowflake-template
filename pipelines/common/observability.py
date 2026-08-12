@@ -77,11 +77,25 @@ def configure_logging(pipeline_name: str) -> logging.LoggerAdapter:
     finds and records it in LOG_LINES.LOG_FORMAT, so V_LOG_LINES.SEVERITY and .PIPELINE
     are populated either way.
 
-    ONE LIMIT WORTH KNOWING. Max record size for SPCS container logs is 16 KiB, and an
-    oversized record is not truncated, it is silently reduced to TIMESTAMP, RECORD_TYPE
-    and RESOURCE_ATTRIBUTES with no indication. Deep recursion is not the risk, since
-    Python collapses repeated frames; a very large exception MESSAGE is, because it
-    appears twice in the record (exception.message and inside exception.stacktrace).
+    THE 16 KiB RECORD LIMIT, MEASURED RATHER THAN ASSUMED. Snowflake documents a 16 KiB
+    maximum record size for SPCS container logs but not what happens above it. Probed
+    directly, emitting single lines from 1 KB to 100 KB: an oversized line is SPLIT into
+    consecutive rows of at most 16,384 bytes, and nothing is lost. A 100,000-byte line
+    became six 16,384-byte rows plus a 1,696-byte remainder. It is not dropped, and it is
+    not reduced to TIMESTAMP/RECORD_TYPE/RESOURCE_ATTRIBUTES: that is a different,
+    documented behaviour belonging to the separate 1 MB payload limit.
+
+    The consequence for structured logs is the part that bites. Splitting cuts the JSON
+    mid-string, so the first chunk no longer parses and SPCS falls back to unstructured
+    for the whole line. Measured: at 16,000 bytes RECORD:severity_text was present; at
+    16,500 it was null and the raw JSON text sat in VALUE instead. So an oversized record
+    keeps its bytes but loses severity_text, attributes.pipeline, exception.type and
+    exception.stacktrace, degrading into exactly the multi-row shape that
+    LOG_FORMAT calls 'continuation'.
+
+    Reaching that needs a very large exception MESSAGE, which appears twice per record
+    (exception.message and again inside exception.stacktrace). Traceback depth is not the
+    risk: Python collapses repeated frames, and a 500-deep recursion measured 4.9 KB.
 
     Level is read from the LOG_LEVEL env var (default: INFO).
     """

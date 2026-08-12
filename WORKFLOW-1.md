@@ -627,15 +627,43 @@ proved by the before-and-after rows sitting side by side in the event table: the
 14:52 run shows `-`, the 15:07 run shows `pg_public`. The documented
 fleet-errors-by-pipeline query now returns a real attributable error.
 
-**Limit worth knowing, and I had it backwards at first.** For SPCS container logs
-the cap is **16 KiB per record**, not the 1 MB general telemetry payload limit, and
-an oversized record is not truncated: it is reduced to `TIMESTAMP`, `RECORD_TYPE`
-and `RESOURCE_ATTRIBUTES` with no indication. Deep recursion is not the risk, since
-Python collapses repeated frames (depth 500 measured at 4.9 KB); a very large
-exception message is, because it appears twice in the record. The observed real
-traceback was 575 bytes.
+**The 16 KiB limit, and two wrong answers before the right one.** I first said the
+cap was 1 MB, then corrected to **16 KiB per record** for SPCS container logs,
+which is right: the 1 MB figure is the general telemetry payload limit and 1 MB/s
+is per-node throughput. But I then asserted that an oversized record is silently
+reduced to `TIMESTAMP`, `RECORD_TYPE` and `RESOURCE_ATTRIBUTES`. That is the
+documented behaviour of the **1 MB** limit, and I transferred it to the 16 KiB one.
+Snowflake documents the threshold but not the behaviour, so that was an inference
+presented as a fact, in a load-bearing comment.
 
-Compute pools were suspended afterwards.
+Settled by probing a container directly with single lines from 1 KB to 100 KB, in
+both plain and JSON form. An oversized line is **split** into consecutive rows of
+at most 16,384 bytes and nothing is lost:
+
+| emitted | rows | shape |
+|---|---|---|
+| 16,000 B | 1 | intact; JSON parsed, `severity_text` present |
+| 16,500 B | 2 | 16,384 + 116 |
+| 20,000 B | 2 | 16,384 + 3,616 |
+| 40,000 B | 3 | 2 x 16,384 + 7,232 |
+| 100,000 B | 7 | 6 x 16,384 + 1,696 |
+
+Every byte was accounted for across `VALUE` and `RECORD_ATTRIBUTES`. Nothing was
+dropped and nothing was reduced to three columns.
+
+The consequence for structured logs is the part that matters: splitting cuts the
+JSON mid-string, so the first chunk no longer parses and SPCS falls back to
+unstructured for the whole line. At 16,000 bytes `RECORD:severity_text` was
+present; at 16,500 it was null with raw JSON text in `VALUE`. So an oversized
+record keeps its bytes but loses `severity_text`, `attributes.pipeline`,
+`exception.type` and `exception.stacktrace`, degrading into precisely the multi-row
+shape that `LOG_FORMAT` already classifies as `continuation`.
+
+Reaching it needs a very large exception message, which appears twice per record.
+Depth is not the risk: Python collapses repeated frames, and a 500-deep recursion
+measured 4.9 KB. The observed real traceback was 575 bytes.
+
+Compute pools were suspended afterwards and the probe service dropped.
 
 ---
 
